@@ -1,4 +1,15 @@
+# Node
 node_modules/
 dist/
+
+# 환경 변수, 비밀값
 .env
+.env.*
+!.env.example
+
+# OS, 에디터, 로그
 .DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
