@@ -33,7 +33,7 @@ jobs:
           echo "$headers" | grep -iq '^x-frame-options: DENY'
           ! echo "$headers" | grep -iq '^server: nginx/'
 
-          # ARTEX 정찰·WAF 우회·경로 탐색 차단 확인
+          # ARTEX 정찰·WAF 우회·경로 탐색·UA 차단 확인
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/.env)" = "404"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/openapi.json)" = "404"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/docs)" = "404"
@@ -41,6 +41,13 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' --path-as-is 'http://localhost:8000/..%252fetc/passwd')" = "400"
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-P: probe' http://localhost:8000/)" = "403"
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json; charset=ibm037' -d '{}' http://localhost:8000/)" = "415"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json; charset="utf-8"' -d '{}' http://localhost:8000/)" = "415"
+
+          # 프레임워크 UA 차단 (Retry-After: 3600 포함) 및 ArtexeAtlasBot 오탐 방지 확인
+          ua_headers="$(curl -sI -A 'artex/1.0' http://localhost:8000/)"
+          echo "$ua_headers" | head -n 1 | grep -q '403'
+          echo "$ua_headers" | grep -iq '^retry-after: 3600'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -A 'ArtexeAtlasBot/1.0' http://localhost:8000/)" = "200"
 
   publish:
     if: github.event_name == 'push'
