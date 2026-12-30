@@ -14,6 +14,7 @@ export const LIVE_M1_QUICK_PROMPTS = [
   "산업체 경력이 5년 이상인 지원자",
   "컴퓨터공학 박사이면서 최근 2년 내 유명학회에 1저자로 논문을 낸 지원자",
   "로봇 분야에서 최근 3년 내 유명학회에 1저자로 논문을 낸 지원자",
+  "로봇 분야 또는 SCI 논문이 있는 지원자",
   "SCI 논문 3편 이상 교수",
 ];
 
@@ -463,4 +464,26 @@ export function normalizeLiveResult(apiResult, criteria = null) {
     nextCursor: apiResult.next_cursor ?? null,
     criteria,
   };
+}
+
+export function groupUnverifiable(issues = []) {
+  const applications = new Map();
+  const general = [];
+  for (const issue of issues) {
+    const id = issue.application_id;
+    if (id == null) {
+      general.push(issue);
+      continue;
+    }
+    if (!applications.has(id)) applications.set(id, []);
+    applications.get(id).push(issue);
+  }
+  return { applications: [...applications], general };
+}
+
+export function canConfirmGroup(group, unavailableIds) {
+  const available = (item) => Array.isArray(item.items)
+    ? canConfirmGroup(item, unavailableIds)
+    : !unavailableIds.has(item.id);
+  return group.op === "or" ? group.items.some(available) : group.items.every(available);
 }
