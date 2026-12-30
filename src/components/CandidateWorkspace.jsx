@@ -40,7 +40,7 @@ function LiveCandidateWorkspace({
             <div className="roster-summary">
               {liveConfirmed
                 ? `확정 조건 v${liveConfirmed.criteria_version}이 준비되어 있습니다. 아래 버튼으로 검색을 실행해 주세요.`
-                : "위 1단계에서 질문을 입력하고 2단계 조건 초안을 확정하면 백엔드 API 결과가 표시됩니다."}
+                : "좌측 AI 챗봇에서 질문을 입력하고 조건 초안을 확정하면 백엔드 API 결과가 표시됩니다."}
             </div>
           </div>
         </div>
@@ -128,7 +128,7 @@ function LiveCandidateWorkspace({
         <div className="empty-roster">
           <div>필수 조건을 충족한 지원서가 없습니다.</div>
           <div style={{ fontSize: "0.82rem", color: "#58616A" }}>
-            상단에서 새 질문을 입력하거나 조건을 수정해 다시 검색할 수 있습니다.
+            좌측 AI 챗봇에서 새 질문을 입력하거나 조건을 수정해 다시 검색할 수 있습니다.
           </div>
         </div>
       ) : (
@@ -587,7 +587,7 @@ export default function CandidateWorkspace(props) {
             </span>
           </div>
           <p className="db-standby-desc">
-            위 1단계에서 채용 조건을 입력하거나 공고문을 올려 조건을 확정하면 해당하는 후보 목록이
+            좌측 AI 챗봇에서 채용 조건을 입력하거나 공고문을 올려 조건을 확정하면 해당하는 후보 목록이
             페이지 단위로 표시됩니다.
           </p>
           <button

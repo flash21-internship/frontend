@@ -628,7 +628,7 @@ export default function CriteriaCard(props) {
     return <LiveCriteriaCard {...props} />;
   }
 
-  const { criteria, hasExistingPool, onConfirm, onOpenDocCompare } = props;
+  const { criteria, hasExistingPool, onConfirm, onCancel, onOpenDocCompare } = props;
   const [draft, setDraft] = useState(criteria);
   const [newType, setNewType] = useState("mandatory");
   const [newLabel, setNewLabel] = useState("");
@@ -846,14 +846,25 @@ export default function CriteriaCard(props) {
         </span>
 
         {!isConfirmed && !pendingRebuildConfirm && (
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={activeMandatoryCount === 0}
-            onClick={handleConfirmClick}
-          >
-            이 조건으로 1차 기본 후보 확정하기
-          </button>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            {onCancel && (
+              <button
+                type="button"
+                className="btn-danger-outline"
+                onClick={onCancel}
+              >
+                초안 취소
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={activeMandatoryCount === 0}
+              onClick={handleConfirmClick}
+            >
+              이 조건으로 1차 기본 후보 확정하기
+            </button>
+          </div>
         )}
       </div>
     </section>

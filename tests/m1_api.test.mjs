@@ -67,7 +67,7 @@ test("criteriaModel formats rules/groups, builds strict Edit payloads, and prese
             { id: "k2", field: "research_field", operator: "eq", value: "로봇", years: null },
           ],
         },
-        { id: "k3", field: "top_first_author_count", operator: "gte", value: 1, years: 2 },
+        { id: "k3", field: "scie_first_author_count", operator: "gte", value: 1, years: 2 },
       ],
     },
     preferred: [],
@@ -76,7 +76,7 @@ test("criteriaModel formats rules/groups, builds strict Edit payloads, and prese
 
   assert.equal(
     formatRuleLabel(draft.required.items[1]),
-    "최근 2년 내 유명학회 1저자 논문 1편 이상"
+    "최근 2년 내 SCIE 등재 학술지 1저자 논문 1편 이상"
   );
   assert.match(formatGroupLabel(draft.required), /연구 분야: 인공지능 또는 연구 분야: 로봇/);
   assert.equal(collectRuleMap(draft).size, 3);
@@ -100,6 +100,20 @@ test("criteriaModel formats rules/groups, builds strict Edit payloads, and prese
   );
   assert.equal(pruned.items.length, 1);
   assert.equal(pruned.items[0].id, "k3");
+
+  const scieRule = createStructuredRule({
+    field: "scie_first_author_count",
+    value: "2",
+    years: "3",
+    existingIds: ["k1", "k2", "k3"],
+  });
+  assert.deepEqual(scieRule, {
+    id: "k4",
+    field: "scie_first_author_count",
+    operator: "gte",
+    value: 2,
+    years: 3,
+  });
 
   // Creating a structured rule obeys backend contracts
   const newRule = createStructuredRule({
@@ -190,7 +204,7 @@ test("M1 API client sends memory CSRF, reuses Idempotency-Key on retry, and enco
       return makeJsonResponse(
         {
           user_message_id: "m1",
-          content: "최근 2년 내 유명학회에 1저자로 논문을 낸 교수",
+          content: "최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 낸 교수",
           as_of: "2026-12-31",
           created_at: "2026-12-30T01:00:00Z",
         },
@@ -270,12 +284,12 @@ test("M1 API client sends memory CSRF, reuses Idempotency-Key on retry, and enco
     assert.equal(createCall.init.cache, "no-store");
 
     await sendMessage("c1", {
-      content: "최근 2년 내 유명학회에 1저자로 논문을 낸 교수",
+      content: "최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 낸 교수",
       asOf: "2026-12-31",
       idempotencyKey: "msg-key-1",
     });
     assert.deepEqual(JSON.parse(calls.at(-1).init.body), {
-      content: "최근 2년 내 유명학회에 1저자로 논문을 낸 교수",
+      content: "최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 낸 교수",
       as_of: "2026-12-31",
     });
     assert.equal(calls.at(-1).init.headers.get("Idempotency-Key"), "msg-key-1");

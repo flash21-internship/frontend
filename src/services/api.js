@@ -634,16 +634,20 @@ export function simulateChatReply({ text, activePool, activeResult, uploadedDoc 
   const q = text.trim();
 
   if (q.includes("필수 조건") || q.includes("조건 변경") || q.includes("조건 수정")) {
-    const nextCriteria = createDefaultCriteria("chat");
-    nextCriteria.mandatory = [
-      { id: "m1", label: "컴퓨터공학/AI 관련 박사학위 소지", enabled: true, field: "degree" },
-      { id: "m2", label: "최근 3년 SCIE 논문 4편 이상", enabled: true, field: "scie_3y_min_4" },
-      { id: "m3", label: "자연어처리(NLP) / LLM 연구 실적", enabled: true, field: "nlp_llm" },
-    ];
+    const nextCriteria = activePool?.criteria
+      ? {
+          ...activePool.criteria,
+          id: `crit-${Date.now()}`,
+          confirmed: false,
+          mandatory: (activePool.criteria.mandatory || []).map((m) => ({ ...m })),
+          preferred: (activePool.criteria.preferred || []).map((p) => ({ ...p })),
+          unverified: (activePool.criteria.unverified || []).map((u) => ({ ...u })),
+        }
+      : createDefaultCriteria("chat");
     return {
       intent: "change_criteria",
       source: "ai",
-      text: "변경된 조건 초안을 구성했습니다. 필수 조건을 수정해 확정하면 새 기본 후보군을 생성합니다.",
+      text: "현재 확정된 조건을 불러와 수정 초안을 구성했습니다. 필수 조건을 수정해 확정하면 새 기본 후보군을 생성합니다.",
       criteriaDraft: nextCriteria,
       tokenCost: 1150,
     };
@@ -726,7 +730,7 @@ export function simulateChatReply({ text, activePool, activeResult, uploadedDoc 
         scopeName,
         rows: filtered,
         candidateIds: filtered.map((p) => p.id),
-        unverifiedItems: ["영어 강의 가능 여부"],
+        unverifiedItems: activePool.unverifiedItems || [],
       },
       tokenCost: 1420,
     };
@@ -747,6 +751,9 @@ export function simulateChatReply({ text, activePool, activeResult, uploadedDoc 
         { id: `m-custom-${Date.now()}`, label: cleanedLabel, enabled: true, field: "custom" },
       ];
       draft.preferred = [];
+      if (!lowerQ.includes("영어") && !lowerQ.includes("emi")) {
+        draft.unverified = [];
+      }
     }
     return {
       intent: "search",
