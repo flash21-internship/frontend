@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import {
   RULE_FIELD_OPTIONS,
   buildEditPayload,
+  canConfirmGroup,
   cloneCriteriaDraft,
   collectGroupRules,
   collectRuleMap,
@@ -47,9 +48,7 @@ function LiveCriteriaCard({
     () => new Set((criteria.unverifiable || []).map((u) => u.criterion_id)),
     [criteria.unverifiable]
   );
-  const hasRequiredUnverifiable = requiredRules.some((r) =>
-    unverifiableIds.has(r.id)
-  );
+  const hasRequiredUnverifiable = !canConfirmGroup(edited.required, unverifiableIds);
 
   function handleRuleValueChange(scope, rule, rawVal) {
     setLocalError("");

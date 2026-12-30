@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import UnverifiableResults from "./UnverifiableResults.jsx";
 import { MOCK_PROFESSORS, TOTAL_DB_PAPERS } from "../data/mockData.js";
 import {
   collectRuleMap,
@@ -66,10 +67,6 @@ function LiveCandidateWorkspace({
   }
 
   const rows = liveResult.rows || [];
-  const unverifiable = liveResult.unverifiable || [];
-  const unverifiableApps = unverifiable.filter((u) => u.application_id);
-  const unverifiableCriteria = unverifiable.filter((u) => !u.application_id);
-
   const currentIdx = selectedId
     ? rows.findIndex((r) => r.application_id === selectedId)
     : -1;
@@ -84,7 +81,7 @@ function LiveCandidateWorkspace({
   return (
     <section className="roster-section" aria-label="3단계 후보 검토 및 근거 확인">
       <div className="sr-only" aria-live="polite">
-        {liveResult.label}, 전체 {liveResult.totalCount}건, {pageNumber}페이지 표시 중
+        {liveResult.label}, 조건 충족 {liveResult.totalCount}건, {pageNumber}페이지 표시 중
       </div>
 
       <div className="roster-top">
@@ -94,7 +91,7 @@ function LiveCandidateWorkspace({
               {liveResult.label} · 확정 조건 v{liveResult.criteriaVersion} (후보군 v
               {liveResult.candidateVersion})
             </h2>
-            <span className="roster-count">전체 {liveResult.totalCount}건</span>
+            <span className="roster-count">조건 충족 {liveResult.totalCount}건</span>
             {liveResult.source === "database" ? (
               <span className="live-mode-note db">DB 공식 데이터</span>
             ) : liveResult.source === "mock" ? (
@@ -121,35 +118,15 @@ function LiveCandidateWorkspace({
         </div>
       </div>
 
-      {unverifiable.length > 0 && (
-        <div className="unverified-strip">
-          <strong style={{ fontWeight: 700 }}>확인 불가 항목 ({unverifiable.length}건):</strong>{" "}
-          {unverifiableCriteria.length > 0 && (
-            <span>
-              {unverifiableCriteria
-                .map((u) => {
-                  const rule = ruleMap.get(u.criterion_id);
-                  return `${rule ? formatRuleLabel(rule) : u.criterion_id} (${u.reason})`;
-                })
-                .join(", ")}
-            </span>
-          )}
-          {unverifiableApps.length > 0 && (
-            <div className="unverifiable-chip-row">
-              <span>별도 확인 필요 지원서:</span>
-              {unverifiableApps.map((u, i) => (
-                <span key={`${u.application_id}-${i}`} className="app-id-code warn">
-                  {u.application_id} ({u.reason})
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      <UnverifiableResults
+        key={liveResult.resultId}
+        issues={liveResult.unverifiable}
+        ruleMap={ruleMap}
+      />
 
       {rows.length === 0 ? (
         <div className="empty-roster">
-          <div>확정된 조건을 모두 만족하는 지원서가 0건입니다.</div>
+          <div>필수 조건을 충족한 지원서가 없습니다.</div>
           <div style={{ fontSize: "0.82rem", color: "#58616A" }}>
             상단에서 새 질문을 입력하거나 조건을 수정해 다시 검색할 수 있습니다.
           </div>
@@ -235,7 +212,7 @@ function LiveCandidateWorkspace({
 
           <nav className="krds-pagination" aria-label="서버 커서 페이지 이동">
             <span className="page-info">
-              전체 {liveResult.totalCount}건 · 현재 {pageNumber}페이지 ({rows.length}건 표시)
+              조건 충족 {liveResult.totalCount}건 · 현재 {pageNumber}페이지 ({rows.length}건 표시)
             </span>
             <div className="page-btn-group">
               <button
