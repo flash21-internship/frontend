@@ -24,6 +24,7 @@ import {
   simulateChatReply,
 } from "../src/services/api.js";
 import {
+  LIVE_M1_QUICK_PROMPTS,
   buildEditPayload,
   collectRuleMap,
   createStructuredRule,
@@ -538,4 +539,21 @@ test("criteriaModel supports backend M1 degree and career rules and evidence bad
   );
   assert.equal(res.rows[0].evidence[0].type, "degree");
   assert.equal(res.rows[0].evidence[1].type, "career");
+});
+
+test("M1 SCIE 질문은 학회 검색과 별개로 기간과 편수를 유지한다", () => {
+  assert.equal(LIVE_M1_QUICK_PROMPTS[0], "최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 게재한 지원자");
+  assert.ok(LIVE_M1_QUICK_PROMPTS.every((text) => !text.includes("유명학회")));
+  const rule = createStructuredRule({ field: "scie_first_author_count", years: 2, value: 1 });
+  assert.equal(formatRuleLabel(rule), "최근 2년 내 SCIE 등재 학술지 1저자 논문 1편 이상");
+  const draft = {
+    draft_id: "demo", revision: 1, as_of: "2026-12-31",
+    required: { op: "and", items: [rule] }, preferred: [],
+  };
+  const edited = structuredClone(draft);
+  edited.required.items[0].value = 2;
+  const payload = buildEditPayload(draft, edited);
+  assert.deepEqual(payload.required.items[0], { ...rule, value: 2 });
+  edited.required.items[0].years = 0;
+  assert.equal(validateCriteriaDraft(edited).ok, false);
 });

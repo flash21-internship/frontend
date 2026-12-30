@@ -1426,7 +1426,7 @@ export default function App() {
                     }}
                     placeholder={
                       isLiveMode
-                        ? "예: 최근 2년 내 유명학회에 1저자로 논문을 낸 교수"
+                        ? `예: ${LIVE_M1_QUICK_PROMPTS[0]}`
                         : "예: 전자과, 컴공과 박사 중 최근 3년 SCIE 2편 이상인 교수 찾아줘"
                     }
                   />
