@@ -90,6 +90,7 @@ function createEmptyConversation(title = "2026 상반기 전임교원 채용", e
     liveResult: extras.liveResult ?? null,
     liveCursorStack: extras.liveCursorStack ?? [null],
     livePageIndex: extras.livePageIndex ?? 0,
+    messagesNextCursor: extras.messagesNextCursor ?? null,
     messages: extras.messages ?? [],
   };
 }
@@ -224,6 +225,7 @@ export default function App() {
               ? {
                   ...c,
                   messages: mappedMessages,
+                  messagesNextCursor: msgPage?.next_cursor || null,
                   liveDraft: critRes?.draft || null,
                   liveConfirmed: critRes?.confirmed || null,
                   liveResult: hydratedResult,
@@ -324,7 +326,7 @@ export default function App() {
   const activeStep = isLiveMode
     ? activeConv.liveDraft
       ? 2
-      : activeConv.liveResult
+      : activeConv.liveResult || activeConv.liveConfirmed
         ? 3
         : 1
     : pendingCriteriaMsg
@@ -421,10 +423,35 @@ export default function App() {
     setLiveCriteriaError("");
     setPendingRetry(null);
     if (isLiveMode) {
+      setShortlistIds([]);
       const target = conversations.find((c) => c.id === cid);
       if (target?.isLive) {
         await hydrateLiveConversation(cid, target.activeResultId, livePageSize);
       }
+    }
+  }
+
+  async function handleLoadMoreMessages() {
+    if (!activeConv?.isLive || !activeConv.messagesNextCursor || liveBusy) return;
+    setLiveBusy(true);
+    try {
+      const page = await listMessages(activeConv.id, {
+        limit: 50,
+        cursor: activeConv.messagesNextCursor,
+      });
+      const more = (page?.items || []).map(mapApiMessage);
+      updateActiveConv((c) => {
+        const seen = new Set(c.messages.map((m) => m.id));
+        return {
+          ...c,
+          messages: [...c.messages, ...more.filter((m) => !seen.has(m.id))],
+          messagesNextCursor: page?.next_cursor || null,
+        };
+      });
+    } catch (err) {
+      if (err?.status !== 401) showToast(getApiErrorMessage(err));
+    } finally {
+      setLiveBusy(false);
     }
   }
 
@@ -471,6 +498,7 @@ export default function App() {
       const mapped = mapApiConversation(created);
       setConversations((prev) => [mapped, ...prev.filter((c) => c.isLive)]);
       setActiveConvId(mapped.id);
+      setShortlistIds([]);
       setViewMode("table");
       setSelectedProfId(null);
       setLiveCriteriaError("");
@@ -493,10 +521,11 @@ export default function App() {
     }
   }
 
-  async function ensureLiveConversationId(titleHint) {
+  async function ensureLiveConversationId(titleHint, convCreateKey = null) {
     if (activeConv?.isLive) return activeConv.id;
     const created = await createConversation({
       title: (titleHint || "새 교원 채용 심사").slice(0, 40),
+      idempotencyKey: convCreateKey || undefined,
     });
     const mapped = mapApiConversation(created);
     setConversations((prev) => [mapped, ...prev.filter((c) => c.isLive)]);
@@ -504,13 +533,21 @@ export default function App() {
     return mapped.id;
   }
 
-  async function executeLiveSendPrompt(text, asOfVal, explicitKey = null) {
-    const idemKey = explicitKey || createIdempotencyKey();
+  async function executeLiveSendPrompt(
+    text,
+    asOfVal,
+    { messageKey = null, convKey = null, resolvedCid = null } = {}
+  ) {
+    const idemKey = messageKey || createIdempotencyKey();
+    const createKey = convKey || createIdempotencyKey();
+    let cid = resolvedCid;
     setLiveBusy(true);
     setLiveCriteriaError("");
     setPendingRetry(null);
     try {
-      const cid = await ensureLiveConversationId(text);
+      if (!cid) {
+        cid = await ensureLiveConversationId(text, createKey);
+      }
       const res = await sendMessage(cid, {
         content: text,
         asOf: asOfVal || null,
@@ -557,11 +594,17 @@ export default function App() {
         const msg = getApiErrorMessage(err);
         showToast(msg);
         if (err?.retryable) {
+          const capturedCid = cid;
           setPendingRetry({
             label: "질문 전송",
             message: msg,
             idempotencyKey: idemKey,
-            run: () => executeLiveSendPrompt(text, asOfVal, idemKey),
+            run: () =>
+              executeLiveSendPrompt(text, asOfVal, {
+                messageKey: idemKey,
+                convKey: createKey,
+                resolvedCid: capturedCid,
+              }),
           });
         }
       }
@@ -708,34 +751,44 @@ export default function App() {
     }
   }
 
-  async function handleLiveConfirmAndSearch(editedDraft, explicitConfirmKey = null) {
-    if (!activeConv?.isLive || !activeConv.liveDraft) return;
-    const cid = activeConv.id;
-    const confirmKey = explicitConfirmKey || createIdempotencyKey();
+  async function handleLiveConfirmAndSearch(
+    editedDraft,
+    { cid: explicitCid = null, baseDraft = null, editKey = null, confirmKey = null } = {}
+  ) {
+    const cid = explicitCid || (activeConv?.isLive ? activeConv.id : null);
+    let latestDraft = baseDraft || activeConv?.liveDraft || null;
+    if (!cid || !latestDraft) return;
+
+    const usedEditKey = editKey || createIdempotencyKey();
+    const usedConfirmKey = confirmKey || createIdempotencyKey();
     setLiveBusy(true);
     setLiveCriteriaError("");
     setPendingRetry(null);
     try {
-      let latestDraft = activeConv.liveDraft;
       const editPayload = buildEditPayload(latestDraft, editedDraft);
       if (editPayload) {
-        latestDraft = await editCriteria(cid, { payload: editPayload });
-        updateActiveConv((c) => ({ ...c, liveDraft: latestDraft }));
+        latestDraft = await editCriteria(cid, {
+          payload: editPayload,
+          idempotencyKey: usedEditKey,
+        });
+        setConversations((prev) =>
+          prev.map((c) => (c.id === cid ? { ...c, liveDraft: latestDraft } : c))
+        );
       }
       const confirmed = await confirmCriteria(cid, {
         draftId: latestDraft.draft_id,
         revision: latestDraft.revision,
-        idempotencyKey: confirmKey,
+        idempotencyKey: usedConfirmKey,
       });
       const confirmedObj = {
         ...latestDraft,
         criteria_version: confirmed.criteria_version,
       };
-      updateActiveConv((c) => ({
-        ...c,
-        liveDraft: null,
-        liveConfirmed: confirmedObj,
-      }));
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === cid ? { ...c, liveDraft: null, liveConfirmed: confirmedObj } : c
+        )
+      );
       setLiveBusy(false);
       if (confirmed.search_required) {
         await executeLiveSearchOnly(cid, confirmed.criteria_version, confirmedObj);
@@ -748,18 +801,31 @@ export default function App() {
       if (err?.code === "STALE_VERSION") {
         const fresh = await getCriteria(cid).catch(() => null);
         if (fresh) {
-          updateActiveConv((c) => ({
-            ...c,
-            liveDraft: fresh.draft || null,
-            liveConfirmed: fresh.confirmed || null,
-          }));
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === cid
+                ? {
+                    ...c,
+                    liveDraft: fresh.draft || null,
+                    liveConfirmed: fresh.confirmed || null,
+                  }
+                : c
+            )
+          );
         }
       } else if (err?.retryable) {
+        const capturedDraft = latestDraft;
         setPendingRetry({
           label: "조건 확정",
           message: msg,
-          idempotencyKey: confirmKey,
-          run: () => handleLiveConfirmAndSearch(editedDraft, confirmKey),
+          idempotencyKey: usedConfirmKey,
+          run: () =>
+            handleLiveConfirmAndSearch(editedDraft, {
+              cid,
+              baseDraft: capturedDraft,
+              editKey: usedEditKey,
+              confirmKey: usedConfirmKey,
+            }),
         });
       }
     }
@@ -1269,6 +1335,24 @@ export default function App() {
                 <span className="active-cond-tag">
                   {formatGroupLabel(activeConv.liveConfirmed.required)}
                 </span>
+                {(!activeConv.liveResult ||
+                  activeConv.liveResult.criteriaVersion !==
+                    activeConv.liveConfirmed.criteria_version) && (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={liveBusy}
+                    onClick={() =>
+                      executeLiveSearchOnly(
+                        activeConv.id,
+                        activeConv.liveConfirmed.criteria_version,
+                        activeConv.liveConfirmed
+                      )
+                    }
+                  >
+                    확정 조건 v{activeConv.liveConfirmed.criteria_version}으로 검색 실행하기
+                  </button>
+                )}
               </div>
             )}
 
@@ -1532,6 +1616,16 @@ export default function App() {
           onLivePrevPage={handleLivePrevPage}
           onLiveNextPage={handleLiveNextPage}
           onLivePageSizeChange={handleLivePageSizeChange}
+          onRunConfirmedSearch={
+            isLiveMode && activeConv.liveConfirmed
+              ? () =>
+                  executeLiveSearchOnly(
+                    activeConv.id,
+                    activeConv.liveConfirmed.criteria_version,
+                    activeConv.liveConfirmed
+                  )
+              : null
+          }
           activeConv={activeConv}
           displayedRows={displayedRows}
           totalInScope={scopeRows.length}
@@ -1584,6 +1678,18 @@ export default function App() {
                 );
               })}
             </div>
+            {isLiveMode && activeConv.messagesNextCursor && (
+              <div style={{ marginTop: "12px", textAlign: "center" }}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={liveBusy}
+                  onClick={handleLoadMoreMessages}
+                >
+                  {liveBusy ? "불러오는 중..." : "메시지 더 불러오기"}
+                </button>
+              </div>
+            )}
           </section>
         )}
 

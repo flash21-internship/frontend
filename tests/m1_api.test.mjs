@@ -30,6 +30,7 @@ import {
   normalizeLiveResult,
   removeRuleFromGroup,
   updateRuleInGroup,
+  validateCriteriaDraft,
 } from "../src/utils/criteriaModel.js";
 
 function makeJsonResponse(body, { status = 200, headers = {} } = {}) {
@@ -137,6 +138,21 @@ test("criteriaModel formats rules/groups, builds strict Edit payloads, and prese
   assert.equal(normalized.rows[0].application_id, "00123");
   assert.equal(normalized.totalCount, 2);
   assert.equal(normalized.nextCursor, "22222222-2222-4222-8222-222222222222:1");
+
+  // validateCriteriaDraft rejects empty research_field, bad as_of, and trims whitespace
+  const emptyFieldDraft = {
+    ...draft,
+    required: updateRuleInGroup(draft.required, "k1", { value: "   " }),
+  };
+  assert.equal(validateCriteriaDraft(emptyFieldDraft).ok, false);
+  assert.equal(validateCriteriaDraft({ ...draft, as_of: "" }).ok, false);
+  const paddedDraft = {
+    ...draft,
+    required: updateRuleInGroup(draft.required, "k1", { value: "  인공지능  " }),
+  };
+  const validRes = validateCriteriaDraft(paddedDraft);
+  assert.equal(validRes.ok, true);
+  assert.equal(buildEditPayload(draft, validRes.sanitized), null);
 });
 
 test("M1 API client sends memory CSRF, reuses Idempotency-Key on retry, and encodes cursors", async () => {

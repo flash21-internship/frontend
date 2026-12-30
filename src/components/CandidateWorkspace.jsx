@@ -17,6 +17,7 @@ function LiveCandidateWorkspace({
   onPrevPage,
   onNextPage,
   onChangePageSize,
+  onRunConfirmedSearch,
 }) {
   const ruleMap = useMemo(
     () => collectRuleMap(liveConfirmed || liveResult?.criteria),
@@ -32,7 +33,9 @@ function LiveCandidateWorkspace({
               <h2 className="roster-title">3단계 · 검색 결과 및 근거 확인</h2>
             </div>
             <div className="roster-summary">
-              위 1단계에서 질문을 입력하고 2단계 조건 초안을 확정하면 백엔드 API 결과가 표시됩니다.
+              {liveConfirmed
+                ? `확정 조건 v${liveConfirmed.criteria_version}이 준비되어 있습니다. 아래 버튼으로 검색을 실행해 주세요.`
+                : "위 1단계에서 질문을 입력하고 2단계 조건 초안을 확정하면 백엔드 API 결과가 표시됩니다."}
             </div>
           </div>
         </div>
@@ -41,6 +44,18 @@ function LiveCandidateWorkspace({
             지원서 단위 식별번호(<code>application_id</code>)와 연결 근거 자료는 백엔드 검색
             응답을 그대로 표시하며, 클라이언트에서 적격 여부를 임의로 재계산하지 않습니다.
           </p>
+          {liveConfirmed && onRunConfirmedSearch && (
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={loadingPage}
+              onClick={onRunConfirmedSearch}
+            >
+              {loadingPage
+                ? "검색 실행 중..."
+                : `확정 조건 v${liveConfirmed.criteria_version}으로 검색 실행하기`}
+            </button>
+          )}
         </div>
       </section>
     );
@@ -384,6 +399,7 @@ export default function CandidateWorkspace(props) {
         onPrevPage={props.onLivePrevPage}
         onNextPage={props.onLiveNextPage}
         onChangePageSize={props.onLivePageSizeChange}
+        onRunConfirmedSearch={props.onRunConfirmedSearch}
       />
     );
   }

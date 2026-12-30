@@ -9,6 +9,7 @@ import {
   formatRuleLabel,
   removeRuleFromGroup,
   updateRuleInGroup,
+  validateCriteriaDraft,
 } from "../utils/criteriaModel.js";
 
 function LiveCriteriaCard({
@@ -111,6 +112,15 @@ function LiveCriteriaCard({
   function handleAddRule(e) {
     e.preventDefault();
     setLocalError("");
+    const preferredCount = (edited.preferred || []).length;
+    if (requiredRules.length + preferredCount >= 40) {
+      setLocalError("전체 조건은 최대 40개까지 등록할 수 있습니다.");
+      return;
+    }
+    if (targetGroup === "preferred" && preferredCount >= 20) {
+      setLocalError("우대 조건은 최대 20개까지 등록할 수 있습니다.");
+      return;
+    }
     const existingIds = [
       ...requiredRules.map((r) => r.id),
       ...(edited.preferred || []).map((r) => r.id),
@@ -142,13 +152,29 @@ function LiveCriteriaCard({
     }
   }
 
+  function handleSaveClick() {
+    setLocalError("");
+    const check = validateCriteriaDraft(edited);
+    if (!check.ok) {
+      setLocalError(check.error);
+      return;
+    }
+    onSaveEdit(check.sanitized);
+  }
+
   function handleConfirmClick() {
+    setLocalError("");
+    const check = validateCriteriaDraft(edited);
+    if (!check.ok) {
+      setLocalError(check.error);
+      return;
+    }
     if (hasExistingPool && !pendingRebuildConfirm) {
       setPendingRebuildConfirm(true);
       return;
     }
     setPendingRebuildConfirm(false);
-    onConfirm(edited);
+    onConfirm(check.sanitized);
   }
 
   function renderRuleRow(rule, scope) {
@@ -449,7 +475,7 @@ function LiveCriteriaCard({
               type="button"
               className="btn-secondary"
               disabled={busy}
-              onClick={() => onSaveEdit(edited)}
+              onClick={handleSaveClick}
             >
               {busy ? "저장 중..." : "변경 저장"}
             </button>

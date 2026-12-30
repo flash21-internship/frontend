@@ -163,6 +163,112 @@ export function removeRuleFromGroup(group, ruleId) {
   };
 }
 
+const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+
+function sanitizeRule(rule) {
+  if (!rule) return rule;
+  if (rule.field === "research_field") {
+    return {
+      ...rule,
+      value: String(rule.value ?? "").trim(),
+      years: null,
+    };
+  }
+  if (rule.field === "top_first_author_count") {
+    return {
+      ...rule,
+      value: Number.parseInt(String(rule.value ?? 0), 10),
+      years: Number.parseInt(String(rule.years ?? 1), 10),
+    };
+  }
+  return {
+    ...rule,
+    value: Number.parseInt(String(rule.value ?? 0), 10),
+    years: null,
+  };
+}
+
+function sanitizeGroup(group) {
+  if (!group || !Array.isArray(group.items)) return group;
+  return {
+    ...group,
+    items: group.items.map((item) =>
+      item && Array.isArray(item.items) ? sanitizeGroup(item) : sanitizeRule(item)
+    ),
+  };
+}
+
+export function sanitizeCriteriaDraft(draft) {
+  if (!draft) return draft;
+  return {
+    ...draft,
+    as_of: String(draft.as_of ?? "").trim(),
+    required: sanitizeGroup(draft.required),
+    preferred: (draft.preferred || []).map(sanitizeRule),
+  };
+}
+
+export function validateCriteriaDraft(draft) {
+  const sanitized = sanitizeCriteriaDraft(draft);
+  if (!sanitized || !DATE_RE.test(sanitized.as_of)) {
+    return {
+      ok: false,
+      error: "기준일은 YYYY-MM-DD 형식으로 입력해 주세요.",
+      sanitized,
+    };
+  }
+  const reqRules = collectGroupRules(sanitized.required);
+  const prefRules = sanitized.preferred || [];
+  if (reqRules.length === 0) {
+    return {
+      ok: false,
+      error: "필수 조건은 최소 1개 이상 필요합니다.",
+      sanitized,
+    };
+  }
+  if (prefRules.length > 20) {
+    return {
+      ok: false,
+      error: "우대 조건은 최대 20개까지 등록할 수 있습니다.",
+      sanitized,
+    };
+  }
+  if (reqRules.length + prefRules.length > 40) {
+    return {
+      ok: false,
+      error: "전체 조건은 최대 40개까지 등록할 수 있습니다.",
+      sanitized,
+    };
+  }
+  for (const r of [...reqRules, ...prefRules]) {
+    if (r.field === "research_field") {
+      if (!r.value || r.value.length > 100) {
+        return {
+          ok: false,
+          error: "연구 분야 입력란이 비어 있거나 100자를 초과했습니다.",
+          sanitized,
+        };
+      }
+    } else if (!Number.isInteger(r.value) || r.value < 0 || r.value > 100000) {
+      return {
+        ok: false,
+        error: "논문 편수는 0 이상 100,000 이하의 정수로 입력해 주세요.",
+        sanitized,
+      };
+    } else if (
+      r.field === "top_first_author_count" &&
+      (!Number.isInteger(r.years) || r.years < 1 || r.years > 100)
+    ) {
+      return {
+        ok: false,
+        error: "기간(년)은 1~100 사이의 정수로 입력해 주세요.",
+        sanitized,
+      };
+    }
+  }
+  return { ok: true, error: "", sanitized };
+}
+
 /**
  * Build a strict Edit payload matching backend `app/first_search/contracts.py` (`extra="forbid"`).
  * Only includes changed non-null fields (`as_of`, `required`, `preferred`).
@@ -170,28 +276,30 @@ export function removeRuleFromGroup(group, ruleId) {
  */
 export function buildEditPayload(originalDraft, editedDraft) {
   if (!originalDraft || !editedDraft) return null;
+  const cleanOrig = sanitizeCriteriaDraft(originalDraft);
+  const cleanEdit = sanitizeCriteriaDraft(editedDraft);
   const payload = {
     draft_id: originalDraft.draft_id,
     revision: originalDraft.revision,
   };
   let changed = false;
 
-  if (editedDraft.as_of && editedDraft.as_of !== originalDraft.as_of) {
-    payload.as_of = editedDraft.as_of;
+  if (cleanEdit.as_of && cleanEdit.as_of !== cleanOrig.as_of) {
+    payload.as_of = cleanEdit.as_of;
     changed = true;
   }
   if (
-    editedDraft.required &&
-    JSON.stringify(editedDraft.required) !== JSON.stringify(originalDraft.required)
+    cleanEdit.required &&
+    JSON.stringify(cleanEdit.required) !== JSON.stringify(cleanOrig.required)
   ) {
-    payload.required = editedDraft.required;
+    payload.required = cleanEdit.required;
     changed = true;
   }
   if (
-    Array.isArray(editedDraft.preferred) &&
-    JSON.stringify(editedDraft.preferred) !== JSON.stringify(originalDraft.preferred || [])
+    Array.isArray(cleanEdit.preferred) &&
+    JSON.stringify(cleanEdit.preferred) !== JSON.stringify(cleanOrig.preferred || [])
   ) {
-    payload.preferred = editedDraft.preferred;
+    payload.preferred = cleanEdit.preferred;
     changed = true;
   }
 
