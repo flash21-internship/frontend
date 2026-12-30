@@ -19,7 +19,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: node --test tests/security.test.mjs
+      - run: node --test tests/*.test.mjs
       - name: 이미지 빌드 후 실행 및 보안 헤더·차단 확인
         run: |
           docker build -t app .

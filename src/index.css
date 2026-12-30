@@ -1789,3 +1789,188 @@ button {
     padding-top: 10px;
   }
 }
+
+/* =========================================================
+   M1 Live API Controls (Criteria Editor, Retry Banner, Evidence)
+   ========================================================= */
+.retry-banner {
+  padding: 16px 20px;
+  border-radius: var(--r-md);
+  background: var(--warn-bg);
+  border: 1.5px solid var(--warn-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.retry-banner strong {
+  display: block;
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--warn-text);
+  margin-bottom: 2px;
+}
+
+.retry-banner span {
+  font-size: 0.85rem;
+  color: var(--ink-2);
+}
+
+.criteria-alert-wrap {
+  padding: 12px 22px 0;
+}
+
+.criteria-date-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--krds-navy);
+}
+
+.criteria-date-input {
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-card);
+  font-size: 0.82rem;
+}
+
+.criteria-rule-edit {
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.criteria-rule-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.criteria-rule-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.criteria-rule-inputs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  color: var(--ink-2);
+}
+
+.criteria-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.criteria-mini-input {
+  width: 140px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-card);
+  font-size: 0.8rem;
+}
+
+.criteria-num-input {
+  width: 68px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-card);
+  font-size: 0.8rem;
+}
+
+.criteria-or-group {
+  border-left: 3px solid var(--krds-primary);
+  padding-left: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.criteria-group-badge {
+  font-size: 0.765rem;
+  font-weight: 700;
+  color: var(--krds-primary-hover);
+}
+
+.unverifiable-inline-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.app-id-code {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--krds-navy);
+}
+
+.app-id-code.warn {
+  background: var(--bg-card);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+}
+
+.unverifiable-chip-row {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.live-mode-note {
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--krds-primary-soft);
+  border: 1px solid var(--krds-primary-border);
+  color: var(--krds-navy);
+  font-size: 0.765rem;
+  font-weight: 700;
+}
+
+.evidence-type-badge {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.evidence-type-badge.paper {
+  background: var(--krds-primary-soft);
+  color: var(--krds-navy);
+  border: 1px solid var(--krds-primary-border);
+}
+
+.evidence-type-badge.profile {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+  border: 1px solid var(--ok-border);
+}

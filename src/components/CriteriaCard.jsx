@@ -1,11 +1,481 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import {
+  RULE_FIELD_OPTIONS,
+  buildEditPayload,
+  cloneCriteriaDraft,
+  collectGroupRules,
+  collectRuleMap,
+  createStructuredRule,
+  formatRuleLabel,
+  removeRuleFromGroup,
+  updateRuleInGroup,
+} from "../utils/criteriaModel.js";
 
-export default function CriteriaCard({
+function LiveCriteriaCard({
   criteria,
   hasExistingPool,
+  busy = false,
+  errorMessage = "",
+  onSaveEdit,
   onConfirm,
-  onOpenDocCompare,
+  onCancel,
 }) {
+  const [edited, setEdited] = useState(() => cloneCriteriaDraft(criteria));
+  const [targetGroup, setTargetGroup] = useState("required");
+  const [newField, setNewField] = useState("research_field");
+  const [newValue, setNewValue] = useState("");
+  const [newYears, setNewYears] = useState("2");
+  const [localError, setLocalError] = useState("");
+  const [pendingRebuildConfirm, setPendingRebuildConfirm] = useState(false);
+
+  const editPayload = useMemo(
+    () => buildEditPayload(criteria, edited),
+    [criteria, edited]
+  );
+  const isDirty = Boolean(editPayload);
+  const requiredRules = useMemo(
+    () => collectGroupRules(edited.required),
+    [edited.required]
+  );
+  const ruleMap = useMemo(() => collectRuleMap(edited), [edited]);
+  const unverifiableIds = useMemo(
+    () => new Set((criteria.unverifiable || []).map((u) => u.criterion_id)),
+    [criteria.unverifiable]
+  );
+  const hasRequiredUnverifiable = requiredRules.some((r) =>
+    unverifiableIds.has(r.id)
+  );
+
+  function handleRuleValueChange(scope, rule, rawVal) {
+    setLocalError("");
+    let patch;
+    if (rule.field === "research_field") {
+      patch = { value: rawVal };
+    } else {
+      const parsed = Number.parseInt(rawVal, 10);
+      patch = { value: Number.isNaN(parsed) ? 0 : Math.max(0, parsed) };
+    }
+    if (scope === "required") {
+      setEdited((prev) => ({
+        ...prev,
+        required: updateRuleInGroup(prev.required, rule.id, patch),
+      }));
+    } else {
+      setEdited((prev) => ({
+        ...prev,
+        preferred: (prev.preferred || []).map((r) =>
+          r.id === rule.id ? { ...r, ...patch } : r
+        ),
+      }));
+    }
+  }
+
+  function handleRuleYearsChange(scope, rule, rawYears) {
+    setLocalError("");
+    const parsed = Number.parseInt(rawYears, 10);
+    const years = Number.isNaN(parsed) ? 1 : Math.max(1, Math.min(100, parsed));
+    if (scope === "required") {
+      setEdited((prev) => ({
+        ...prev,
+        required: updateRuleInGroup(prev.required, rule.id, { years }),
+      }));
+    } else {
+      setEdited((prev) => ({
+        ...prev,
+        preferred: (prev.preferred || []).map((r) =>
+          r.id === rule.id ? { ...r, years } : r
+        ),
+      }));
+    }
+  }
+
+  function handleRemoveRule(scope, ruleId) {
+    setLocalError("");
+    if (scope === "required") {
+      if (requiredRules.length <= 1) {
+        setLocalError("필수 조건은 최소 1개 이상 필요합니다.");
+        return;
+      }
+      setEdited((prev) => ({
+        ...prev,
+        required: removeRuleFromGroup(prev.required, ruleId),
+      }));
+    } else {
+      setEdited((prev) => ({
+        ...prev,
+        preferred: (prev.preferred || []).filter((r) => r.id !== ruleId),
+      }));
+    }
+  }
+
+  function handleAddRule(e) {
+    e.preventDefault();
+    setLocalError("");
+    const existingIds = [
+      ...requiredRules.map((r) => r.id),
+      ...(edited.preferred || []).map((r) => r.id),
+    ];
+    try {
+      const rule = createStructuredRule({
+        field: newField,
+        value: newValue,
+        years: newYears,
+        existingIds,
+      });
+      if (targetGroup === "required") {
+        setEdited((prev) => ({
+          ...prev,
+          required: {
+            ...prev.required,
+            items: [...prev.required.items, rule],
+          },
+        }));
+      } else {
+        setEdited((prev) => ({
+          ...prev,
+          preferred: [...(prev.preferred || []), rule],
+        }));
+      }
+      setNewValue("");
+    } catch (err) {
+      setLocalError(err.message);
+    }
+  }
+
+  function handleConfirmClick() {
+    if (hasExistingPool && !pendingRebuildConfirm) {
+      setPendingRebuildConfirm(true);
+      return;
+    }
+    setPendingRebuildConfirm(false);
+    onConfirm(edited);
+  }
+
+  function renderRuleRow(rule, scope) {
+    const isUnverifiable = unverifiableIds.has(rule.id);
+    return (
+      <div key={rule.id} className="criteria-item criteria-rule-edit">
+        <div className="criteria-rule-main">
+          <div className="criteria-rule-label">
+            <span>{formatRuleLabel(rule)}</span>
+            {isUnverifiable && (
+              <span className="unverifiable-inline-badge">확인 불가</span>
+            )}
+          </div>
+          <div className="criteria-rule-inputs">
+            {rule.field === "research_field" ? (
+              <input
+                type="text"
+                className="criteria-mini-input"
+                aria-label={`${rule.id} 연구 분야`}
+                value={rule.value}
+                disabled={busy}
+                onChange={(e) => handleRuleValueChange(scope, rule, e.target.value)}
+              />
+            ) : (
+              <>
+                {rule.field === "top_first_author_count" && (
+                  <label className="criteria-inline-field">
+                    <span>최근</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      className="criteria-num-input"
+                      aria-label={`${rule.id} 기간(년)`}
+                      value={rule.years ?? 2}
+                      disabled={busy}
+                      onChange={(e) =>
+                        handleRuleYearsChange(scope, rule, e.target.value)
+                      }
+                    />
+                    <span>년</span>
+                  </label>
+                )}
+                <label className="criteria-inline-field">
+                  <input
+                    type="number"
+                    min={0}
+                    max={100000}
+                    className="criteria-num-input"
+                    aria-label={`${rule.id} 최소 편수`}
+                    value={rule.value}
+                    disabled={busy}
+                    onChange={(e) => handleRuleValueChange(scope, rule, e.target.value)}
+                  />
+                  <span>편 이상</span>
+                </label>
+              </>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          className="btn-danger-outline"
+          disabled={busy || (scope === "required" && requiredRules.length <= 1)}
+          onClick={() => handleRemoveRule(scope, rule.id)}
+        >
+          삭제
+        </button>
+      </div>
+    );
+  }
+
+  function renderGroup(group, depth = 0) {
+    if (!group || !Array.isArray(group.items)) return null;
+    const isOr = group.op === "or";
+    return (
+      <div className={depth > 0 ? "criteria-or-group" : ""}>
+        {depth > 0 && (
+          <div className="criteria-group-badge">
+            {isOr ? "아래 조건 중 하나 이상 충족 (OR)" : "아래 조건 모두 충족 (AND)"}
+          </div>
+        )}
+        {group.items.map((item, idx) =>
+          Array.isArray(item.items) ? (
+            <div key={`grp-${depth}-${idx}`}>{renderGroup(item, depth + 1)}</div>
+          ) : (
+            renderRuleRow(item, "required")
+          )
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <section className="criteria-panel" aria-label="2단계 채용 조건 확인 및 확정">
+      <div className="criteria-panel-head">
+        <div>
+          <h2 className="criteria-panel-title">
+            2단계 · 추출된 채용 조건 초안 확인 (버전 {criteria.revision})
+          </h2>
+          <p className="criteria-panel-sub">
+            필수 조건을 확인·수정한 뒤 확정하면 백엔드 검색 API로 1차 기본 후보를 조회합니다.
+          </p>
+        </div>
+
+        <label className="criteria-date-row">
+          <span>기준일:</span>
+          <input
+            type="date"
+            className="criteria-date-input"
+            value={edited.as_of || ""}
+            disabled={busy}
+            onChange={(e) =>
+              setEdited((prev) => ({ ...prev, as_of: e.target.value }))
+            }
+          />
+        </label>
+      </div>
+
+      {(errorMessage || localError) && (
+        <div className="criteria-alert-wrap">
+          <div className="login-alert" role="alert">
+            {errorMessage || localError}
+          </div>
+        </div>
+      )}
+
+      <div className="criteria-3col">
+        <div className="criteria-col">
+          <div className="criteria-col-head">
+            <span>
+              필수 조건 ({edited.required?.op === "or" ? "하나 이상" : "모두 충족"})
+            </span>
+            <span>{requiredRules.length}건</span>
+          </div>
+          {renderGroup(edited.required, 0)}
+        </div>
+
+        <div className="criteria-col">
+          <div className="criteria-col-head">
+            <span>우대 조건 (충족 여부 표시)</span>
+            <span>{(edited.preferred || []).length}건</span>
+          </div>
+          {!edited.preferred || edited.preferred.length === 0 ? (
+            <div style={{ fontSize: "0.82rem", color: "#58616A" }}>
+              등록된 우대 조건이 없습니다. 아래에서 추가할 수 있습니다.
+            </div>
+          ) : (
+            edited.preferred.map((rule) => renderRuleRow(rule, "preferred"))
+          )}
+        </div>
+
+        <div className="criteria-col unverified">
+          <div className="criteria-col-head">
+            <span>DB 확인 불가 항목</span>
+            <span>{(criteria.unverifiable || []).length}건</span>
+          </div>
+          {!criteria.unverifiable || criteria.unverifiable.length === 0 ? (
+            <div style={{ fontSize: "0.82rem", color: "#58616A" }}>
+              모든 조건이 조회 가능합니다.
+            </div>
+          ) : (
+            criteria.unverifiable.map((item, idx) => {
+              const linked = ruleMap.get(item.criterion_id);
+              return (
+                <div key={`${item.criterion_id}-${idx}`} className="criteria-item">
+                  <div>
+                    <strong style={{ fontWeight: 700 }}>
+                      {linked ? formatRuleLabel(linked) : item.criterion_id}
+                    </strong>
+                    <div
+                      style={{
+                        fontSize: "0.765rem",
+                        color: "#8A5300",
+                        marginTop: "3px",
+                      }}
+                    >
+                      {item.reason}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+          {hasRequiredUnverifiable && (
+            <div style={{ fontSize: "0.765rem", color: "#B91C1C", fontWeight: 700 }}>
+              확인 불가한 필수 조건을 삭제하거나 수정해야 확정할 수 있습니다.
+            </div>
+          )}
+        </div>
+      </div>
+
+      <form className="criteria-add-bar" onSubmit={handleAddRule}>
+        <select
+          value={targetGroup}
+          onChange={(e) => setTargetGroup(e.target.value)}
+          disabled={busy}
+          aria-label="추가할 조건 구분"
+        >
+          <option value="required">필수 조건에 추가</option>
+          <option value="preferred">우대 조건에 추가</option>
+        </select>
+
+        <select
+          value={newField}
+          onChange={(e) => setNewField(e.target.value)}
+          disabled={busy}
+          aria-label="조건 항목 종류"
+        >
+          {RULE_FIELD_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+
+        {newField === "top_first_author_count" && (
+          <input
+            type="number"
+            min={1}
+            max={100}
+            className="criteria-num-input"
+            value={newYears}
+            disabled={busy}
+            onChange={(e) => setNewYears(e.target.value)}
+            aria-label="기간(년)"
+            placeholder="년"
+          />
+        )}
+
+        <input
+          type={newField === "research_field" ? "text" : "number"}
+          min={newField === "research_field" ? undefined : 0}
+          value={newValue}
+          disabled={busy}
+          onChange={(e) => setNewValue(e.target.value)}
+          placeholder={
+            newField === "research_field"
+              ? "분야명 (예: 인공지능, 로봇)"
+              : "최소 편수 (예: 2)"
+          }
+        />
+
+        <button type="submit" className="btn-secondary" disabled={busy}>
+          조건 추가
+        </button>
+      </form>
+
+      {pendingRebuildConfirm && (
+        <div className="criteria-guard-box" role="alert">
+          <div>
+            <strong style={{ fontWeight: 700 }}>
+              필수 조건을 변경해 1차 기본 후보를 새로 구성할까요?
+            </strong>
+            <div style={{ fontSize: "0.82rem", color: "#8A5300", marginTop: "2px" }}>
+              취소를 누르면 기존의 1차 기본 후보 목록과 검색 기록이 그대로 유지됩니다.
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: "8px" }}>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={busy}
+              onClick={() => setPendingRebuildConfirm(false)}
+            >
+              취소 (기존 유지)
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={busy}
+              onClick={handleConfirmClick}
+            >
+              새 기본 후보 확정하기
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="criteria-panel-foot">
+        <span style={{ fontSize: "0.82rem", color: "#58616A" }}>
+          AI는 조건 추출만 돕고, 최종 적격 판단은 담당자가 결정합니다.
+        </span>
+
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          {onCancel && (
+            <button
+              type="button"
+              className="btn-danger-outline"
+              disabled={busy}
+              onClick={onCancel}
+            >
+              초안 취소
+            </button>
+          )}
+          {onSaveEdit && isDirty && (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={busy}
+              onClick={() => onSaveEdit(edited)}
+            >
+              {busy ? "저장 중..." : "변경 저장"}
+            </button>
+          )}
+          {!pendingRebuildConfirm && (
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={busy || requiredRules.length === 0}
+              onClick={handleConfirmClick}
+            >
+              {busy ? "확정 및 검색 중..." : "이 조건으로 1차 기본 후보 확정 및 검색"}
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export default function CriteriaCard(props) {
+  if (props.criteria && props.criteria.draft_id) {
+    return <LiveCriteriaCard {...props} />;
+  }
+
+  const { criteria, hasExistingPool, onConfirm, onOpenDocCompare } = props;
   const [draft, setDraft] = useState(criteria);
   const [newType, setNewType] = useState("mandatory");
   const [newLabel, setNewLabel] = useState("");

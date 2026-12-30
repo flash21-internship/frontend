@@ -9,6 +9,7 @@ const SCALE_OPTIONS = [
 
 export default function LoginView({
   authStatus,
+  sessionNotice = "",
   textScale,
   onChangeTextScale,
   onOpenHelp,
@@ -113,9 +114,9 @@ export default function LoginView({
             </div>
           </div>
 
-          {errorMsg && (
+          {(errorMsg || sessionNotice) && (
             <div className="login-alert" role="alert">
-              <div>{errorMsg}</div>
+              <div>{errorMsg || sessionNotice}</div>
               {retryCountdown > 0 && (
                 <div style={{ marginTop: "4px", fontWeight: 700 }}>
                   {retryCountdown}초 후 다시 시도할 수 있습니다.

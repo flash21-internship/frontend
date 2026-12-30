@@ -6,6 +6,74 @@ import {
 
 // CSRF 토큰은 localStorage/sessionStorage에 저장하지 않고 메모리에만 보관한다.
 let memoryCsrfToken = null;
+let unauthorizedHandler = null;
+
+export function setUnauthorizedHandler(handler) {
+  unauthorizedHandler = typeof handler === "function" ? handler : null;
+}
+
+export function getCsrfTokenForTest() {
+  return memoryCsrfToken;
+}
+
+export function resetAuthStateForTest() {
+  memoryCsrfToken = null;
+  unauthorizedHandler = null;
+}
+
+export class ApiError extends Error {
+  constructor({
+    status = 0,
+    code = "REQUEST_FAILED",
+    message = "요청 처리 중 오류가 발생했습니다.",
+    retryable = false,
+    retryAfter = null,
+    requestId = null,
+    idempotencyKey = null,
+  }) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.retryable = Boolean(retryable);
+    this.retryAfter = retryAfter;
+    this.requestId = requestId;
+    this.idempotencyKey = idempotencyKey;
+  }
+}
+
+const ERROR_MESSAGES = {
+  UNAUTHENTICATED: "로그인 세션이 만료되었습니다. 다시 로그인해 주세요.",
+  FORBIDDEN: "허용되지 않은 요청이거나 보안 검증(CSRF/출처)에 실패했습니다.",
+  NOT_FOUND: "요청한 심사 대화나 결과를 찾을 수 없습니다.",
+  IDEMPOTENCY_CONFLICT: "같은 요청 키에 다른 내용이 전달되었습니다. 새로 시도해 주세요.",
+  REQUEST_IN_PROGRESS: "동일한 요청을 처리하고 있습니다. 잠시 후 다시 시도해 주세요.",
+  STALE_VERSION: "조건 초안이 최신 버전으로 변경되었습니다. 최신 내용을 다시 불러옵니다.",
+  UNVERIFIABLE_REQUIRED:
+    "DB에서 확인할 수 없는 필수 조건이 포함되어 있습니다. 해당 조건을 수정하거나 삭제해 주세요.",
+  MOCK_NOT_CONFIGURED:
+    "현재 모의 검색 단계에서 지원하지 않는 조건 조합입니다. 상단 예시 조건으로 확인해 주세요.",
+  SQL_REJECTED: "검색 조건을 처리할 수 없습니다. 조건을 다시 확인해 주세요.",
+  INVALID_SEARCH_RESPONSE:
+    "검색 결과 형식을 확인할 수 없습니다. 기존 결과는 유지되며 같은 요청으로 다시 시도할 수 있습니다.",
+  INVALID_AI_RESPONSE: "AI 조건 응답 형식을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+  AI_TIMEOUT: "조건 추출 시간이 초과되었습니다. 같은 요청으로 다시 시도해 주세요.",
+  SEARCH_TIMEOUT: "검색 시간이 초과되었습니다. 같은 요청으로 다시 시도해 주세요.",
+  CONVERSATION_UNAVAILABLE:
+    "대화 저장소에 연결할 수 없습니다. 잠시 후 같은 요청으로 다시 시도해 주세요.",
+  AUTH_UNAVAILABLE: "인증 저장소를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+  INVALID_INPUT: "입력 형식을 다시 확인해 주세요.",
+  NETWORK_ERROR: "서버와 통신할 수 없습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.",
+};
+
+export function getApiErrorMessage(err) {
+  if (!err) return ERROR_MESSAGES.NETWORK_ERROR;
+  if (err.code && ERROR_MESSAGES[err.code]) {
+    return ERROR_MESSAGES[err.code];
+  }
+  if (err.message) return err.message;
+  return ERROR_MESSAGES.NETWORK_ERROR;
+}
 
 export function createIdempotencyKey() {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -18,25 +86,96 @@ export function createIdempotencyKey() {
  * 상태 변경 요청(POST/PATCH/DELETE)에 CSRF 토큰 및 Idempotency-Key를 자동 첨부하는 공용 fetch
  */
 export async function authenticatedFetch(url, options = {}) {
-  const method = (options.method || "GET").toUpperCase();
-  const headers = new Headers(options.headers || {});
+  const { idempotencyKey: explicitKey, ...fetchOptions } = options;
+  const method = (fetchOptions.method || "GET").toUpperCase();
+  const headers = new Headers(fetchOptions.headers || {});
+  let usedIdempotencyKey = explicitKey || null;
 
   if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
     if (memoryCsrfToken) {
       headers.set("X-CSRF-Token", memoryCsrfToken);
     }
-    if ((method === "POST" || method === "PATCH") && !headers.has("Idempotency-Key")) {
-      headers.set("Idempotency-Key", createIdempotencyKey());
+    if (method === "POST" || method === "PATCH") {
+      if (usedIdempotencyKey) {
+        headers.set("Idempotency-Key", usedIdempotencyKey);
+      } else if (!headers.has("Idempotency-Key")) {
+        usedIdempotencyKey = createIdempotencyKey();
+        headers.set("Idempotency-Key", usedIdempotencyKey);
+      } else {
+        usedIdempotencyKey = headers.get("Idempotency-Key");
+      }
     }
   }
 
-  return fetch(url, {
-    ...options,
-    method,
-    headers,
-    credentials: "same-origin",
-    cache: "no-store",
+  let res;
+  try {
+    res = await fetch(url, {
+      ...fetchOptions,
+      method,
+      headers,
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError({
+      status: 0,
+      code: "NETWORK_ERROR",
+      message: ERROR_MESSAGES.NETWORK_ERROR,
+      retryable: true,
+      idempotencyKey: usedIdempotencyKey,
+    });
+  }
+
+  res._usedIdempotencyKey = usedIdempotencyKey;
+  return res;
+}
+
+async function requestJson(url, options = {}) {
+  const res = await authenticatedFetch(url, options);
+  const requestId = res.headers?.get?.("X-Request-ID") || null;
+  const retryAfterRaw = res.headers?.get?.("Retry-After");
+  const retryAfter = retryAfterRaw ? Number.parseInt(retryAfterRaw, 10) : null;
+
+  if (res.status === 204) {
+    return null;
+  }
+
+  let parsed = null;
+  try {
+    parsed = await res.json();
+  } catch {
+    parsed = null;
+  }
+
+  if (res.ok) {
+    return parsed;
+  }
+
+  const errObj = parsed && typeof parsed.error === "object" ? parsed.error : null;
+  const code = errObj?.code || `HTTP_${res.status}`;
+  const retryable =
+    typeof errObj?.retryable === "boolean"
+      ? errObj.retryable
+      : [409, 429, 502, 503, 504].includes(res.status) && code !== "IDEMPOTENCY_CONFLICT" && code !== "STALE_VERSION";
+
+  const apiErr = new ApiError({
+    status: res.status,
+    code,
+    message: ERROR_MESSAGES[code] || errObj?.message || `요청 처리에 실패했습니다 (HTTP ${res.status}).`,
+    retryable,
+    retryAfter: Number.isFinite(retryAfter) ? retryAfter : null,
+    requestId: parsed?.request_id || requestId,
+    idempotencyKey: res._usedIdempotencyKey || options.idempotencyKey || null,
   });
+
+  if (res.status === 401) {
+    memoryCsrfToken = null;
+    if (unauthorizedHandler) {
+      unauthorizedHandler(apiErr);
+    }
+  }
+
+  throw apiErr;
 }
 
 /**
@@ -175,6 +314,140 @@ export async function fetchSystemStatus() {
     return { live: false, backend: false, db: false, ai: false };
   }
 }
+
+/* =====================================================================
+ * M1 Live API Clients (B-03 Conversations & B-04 Criteria / First Search)
+ * ===================================================================== */
+
+export async function listConversations({ limit = 20, cursor = null } = {}) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (cursor) params.set("cursor", String(cursor));
+  return requestJson(`/api/conversations?${params.toString()}`);
+}
+
+export async function createConversation({ title = "새 대화", idempotencyKey } = {}) {
+  const trimmed = String(title || "").trim() || "새 대화";
+  return requestJson("/api/conversations", {
+    method: "POST",
+    idempotencyKey,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: trimmed.slice(0, 200) }),
+  });
+}
+
+export async function getConversation(conversationId) {
+  return requestJson(`/api/conversations/${encodeURIComponent(conversationId)}`);
+}
+
+export async function listMessages(conversationId, { limit = 50, cursor = null } = {}) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (cursor) params.set("cursor", String(cursor));
+  return requestJson(
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages?${params.toString()}`
+  );
+}
+
+export async function sendMessage(
+  conversationId,
+  { content, asOf = null, idempotencyKey }
+) {
+  const body = { content };
+  if (asOf && String(asOf).trim()) {
+    body.as_of = String(asOf).trim();
+  }
+  return requestJson(
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      method: "POST",
+      idempotencyKey,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }
+  );
+}
+
+export async function getCriteria(conversationId) {
+  return requestJson(
+    `/api/conversations/${encodeURIComponent(conversationId)}/criteria`
+  );
+}
+
+export async function editCriteria(conversationId, { payload, idempotencyKey }) {
+  return requestJson(
+    `/api/conversations/${encodeURIComponent(conversationId)}/criteria`,
+    {
+      method: "PATCH",
+      idempotencyKey,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function confirmCriteria(
+  conversationId,
+  { draftId, revision, idempotencyKey }
+) {
+  return requestJson(
+    `/api/conversations/${encodeURIComponent(conversationId)}/criteria/confirm`,
+    {
+      method: "POST",
+      idempotencyKey,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ draft_id: draftId, revision }),
+    }
+  );
+}
+
+export async function cancelCriteria(
+  conversationId,
+  { draftId, revision, idempotencyKey }
+) {
+  return requestJson(
+    `/api/conversations/${encodeURIComponent(conversationId)}/criteria/cancel`,
+    {
+      method: "POST",
+      idempotencyKey,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ draft_id: draftId, revision }),
+    }
+  );
+}
+
+export async function runFirstSearch(
+  conversationId,
+  { criteriaVersion, limit = 20, idempotencyKey }
+) {
+  return requestJson(
+    `/api/conversations/${encodeURIComponent(conversationId)}/search`,
+    {
+      method: "POST",
+      idempotencyKey,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        criteria_version: criteriaVersion,
+        scope: { type: "initial" },
+        limit,
+      }),
+    }
+  );
+}
+
+export async function getSearchResult(
+  conversationId,
+  resultId,
+  { limit = 20, cursor = null } = {}
+) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (cursor) params.set("cursor", String(cursor));
+  return requestJson(
+    `/api/conversations/${encodeURIComponent(conversationId)}/results/${encodeURIComponent(resultId)}?${params.toString()}`
+  );
+}
+
+/* =====================================================================
+ * Offline Demo Mode Helpers (used ONLY when currentUser.isDemo === true)
+ * ===================================================================== */
 
 const DEPT_ALIASES = [
   { canonical: "컴퓨터공학과", keywords: ["컴공과", "컴공", "컴퓨터공학", "컴퓨터과", "cs"] },

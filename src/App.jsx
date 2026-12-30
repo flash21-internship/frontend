@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CandidateWorkspace from "./components/CandidateWorkspace.jsx";
 import CriteriaCard from "./components/CriteriaCard.jsx";
 import HelpPanel from "./components/HelpPanel.jsx";
@@ -11,13 +11,32 @@ import {
   MOCK_PROFESSORS,
 } from "./data/mockData.js";
 import {
+  cancelCriteria,
+  confirmCriteria,
+  createConversation,
+  createIdempotencyKey,
+  editCriteria,
   fetchCurrentUser,
   fetchSystemStatus,
+  getApiErrorMessage,
+  getCriteria,
+  getSearchResult,
+  listConversations,
+  listMessages,
   logoutUser,
+  runFirstSearch,
   runMockCriteriaSearch,
+  sendMessage,
+  setUnauthorizedHandler,
   simulateChatReply,
   simulateDocumentUpload,
 } from "./services/api.js";
+import {
+  LIVE_M1_QUICK_PROMPTS,
+  buildEditPayload,
+  formatGroupLabel,
+  normalizeLiveResult,
+} from "./utils/criteriaModel.js";
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = [".pdf", ".docx", ".doc", ".hwp", ".txt", ".md"];
@@ -34,6 +53,13 @@ function nowTime() {
   });
 }
 
+function formatIsoTime(isoStr) {
+  if (!isoStr) return nowTime();
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return nowTime();
+  return d.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+}
+
 function formatFileSize(bytes) {
   if (!bytes) return "1.2 MB";
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -47,17 +73,44 @@ function isAllowedFile(fileName) {
 
 function createEmptyConversation(title = "2026 상반기 전임교원 채용", extras = {}) {
   return {
-    id: `conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: extras.id || `conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    isLive: Boolean(extras.isLive),
     title,
-    updatedAt: nowTime(),
+    updatedAt: extras.updatedAt || nowTime(),
     contextTokens: extras.contextTokens ?? 420,
+    inputLocked: Boolean(extras.inputLocked),
     continuedFrom: extras.continuedFrom ?? null,
     summaryNote: extras.summaryNote ?? null,
     uploadedDoc: extras.uploadedDoc ?? null,
     basePool: extras.basePool ?? null,
     results: extras.results ?? [],
     activeResultId: extras.activeResultId ?? null,
+    liveDraft: extras.liveDraft ?? null,
+    liveConfirmed: extras.liveConfirmed ?? null,
+    liveResult: extras.liveResult ?? null,
+    liveCursorStack: extras.liveCursorStack ?? [null],
+    livePageIndex: extras.livePageIndex ?? 0,
     messages: extras.messages ?? [],
+  };
+}
+
+function mapApiConversation(item) {
+  return createEmptyConversation(item.title, {
+    id: item.conversation_id,
+    isLive: true,
+    updatedAt: formatIsoTime(item.created_at),
+    inputLocked: Boolean(item.input_locked),
+    activeResultId: item.active_result_id ?? null,
+  });
+}
+
+function mapApiMessage(m) {
+  return {
+    id: m.message_id,
+    role: m.role,
+    source: m.role === "assistant" ? "ai" : undefined,
+    text: m.content,
+    time: formatIsoTime(m.created_at),
   };
 }
 
@@ -78,12 +131,17 @@ const QUICK_CONDITIONS = [
 export default function App() {
   const [authStatus, setAuthStatus] = useState("checking"); // 'checking' | 'authenticated' | 'unauthenticated' | 'offline'
   const [currentUser, setCurrentUser] = useState(null);
+  const [sessionNotice, setSessionNotice] = useState("");
 
   const [conversations, setConversations] = useState(() => [createEmptyConversation()]);
   const [activeConvId, setActiveConvId] = useState(null);
+  const [conversationsNextCursor, setConversationsNextCursor] = useState(null);
+  const [loadingMoreConvs, setLoadingMoreConvs] = useState(false);
+
   const [viewMode, setViewMode] = useState("table");
   const [selectedProfId, setSelectedProfId] = useState(null);
   const [inputText, setInputText] = useState("");
+  const [asOfDate, setAsOfDate] = useState("");
   const [shortlistIds, setShortlistIds] = useState([]);
   const [shortlistOnly, setShortlistOnly] = useState(false);
   const [sortBy, setSortBy] = useState("scie");
@@ -91,6 +149,10 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toastMsg, setToastMsg] = useState(null);
+  const [liveBusy, setLiveBusy] = useState(false);
+  const [livePageSize, setLivePageSize] = useState(20);
+  const [liveCriteriaError, setLiveCriteriaError] = useState("");
+  const [pendingRetry, setPendingRetry] = useState(null);
   const [systemStatus, setSystemStatus] = useState({
     live: false,
     backend: false,
@@ -101,15 +163,31 @@ export default function App() {
   const fileInputRef = useRef(null);
   const toastTimerRef = useRef(null);
 
-  const currentConvId = activeConvId || conversations[0].id;
+  const isLiveMode = Boolean(currentUser && !currentUser.isDemo);
+  const currentConvId = activeConvId || conversations[0]?.id;
   const activeConv =
     conversations.find((c) => c.id === currentConvId) || conversations[0];
 
-  function showToast(msg) {
+  const showToast = useCallback((msg) => {
     setToastMsg(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToastMsg(null), 2400);
-  }
+    toastTimerRef.current = setTimeout(() => setToastMsg(null), 2600);
+  }, []);
+
+  const clearClientSessionState = useCallback((notice = "") => {
+    setCurrentUser(null);
+    setSessionNotice(notice);
+    setConversations([createEmptyConversation()]);
+    setActiveConvId(null);
+    setConversationsNextCursor(null);
+    setSelectedProfId(null);
+    setShortlistIds([]);
+    setShortlistOnly(false);
+    setViewMode("table");
+    setInputText("");
+    setLiveCriteriaError("");
+    setPendingRetry(null);
+  }, []);
 
   useEffect(() => {
     document.documentElement.style.setProperty(
@@ -118,15 +196,92 @@ export default function App() {
     );
   }, [textScale]);
 
+  const hydrateLiveConversation = useCallback(
+    async (cid, activeResultIdHint = null, pageSize = 20) => {
+      try {
+        const [msgPage, critRes] = await Promise.all([
+          listMessages(cid, { limit: 50 }),
+          getCriteria(cid),
+        ]);
+        const mappedMessages = (msgPage?.items || []).map(mapApiMessage);
+        let hydratedResult = null;
+        if (activeResultIdHint) {
+          try {
+            const rawRes = await getSearchResult(cid, activeResultIdHint, {
+              limit: pageSize,
+            });
+            hydratedResult = normalizeLiveResult(
+              rawRes,
+              critRes?.confirmed || critRes?.draft || null
+            );
+          } catch {
+            hydratedResult = null;
+          }
+        }
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === cid
+              ? {
+                  ...c,
+                  messages: mappedMessages,
+                  liveDraft: critRes?.draft || null,
+                  liveConfirmed: critRes?.confirmed || null,
+                  liveResult: hydratedResult,
+                  liveCursorStack: [null],
+                  livePageIndex: 0,
+                }
+              : c
+          )
+        );
+      } catch (err) {
+        if (err?.status !== 401) {
+          showToast(getApiErrorMessage(err));
+        }
+      }
+    },
+    [showToast]
+  );
+
+  const loadLiveConversations = useCallback(async () => {
+    try {
+      const page = await listConversations({ limit: 20 });
+      const items = page?.items || [];
+      setConversationsNextCursor(page?.next_cursor || null);
+      if (items.length === 0) {
+        const blank = createEmptyConversation("새 교원 채용 심사", { isLive: false });
+        setConversations([blank]);
+        setActiveConvId(blank.id);
+        return;
+      }
+      const mapped = items.map(mapApiConversation);
+      setConversations(mapped);
+      setActiveConvId(mapped[0].id);
+      await hydrateLiveConversation(mapped[0].id, mapped[0].activeResultId, livePageSize);
+    } catch (err) {
+      if (err?.status !== 401) {
+        showToast(getApiErrorMessage(err));
+      }
+    }
+  }, [hydrateLiveConversation, livePageSize, showToast]);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      clearClientSessionState("로그인 세션이 만료되었습니다. 다시 로그인해 주세요.");
+      setAuthStatus("unauthenticated");
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [clearClientSessionState]);
+
   useEffect(() => {
     let active = true;
     Promise.all([fetchCurrentUser(), fetchSystemStatus()]).then(
-      ([authRes, sysRes]) => {
+      async ([authRes, sysRes]) => {
         if (!active) return;
         setSystemStatus(sysRes);
         if (authRes.status === "authenticated") {
           setCurrentUser(authRes.user);
           setAuthStatus("authenticated");
+          await loadLiveConversations();
         } else {
           setCurrentUser(null);
           setAuthStatus(authRes.status);
@@ -137,7 +292,7 @@ export default function App() {
       active = false;
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
-  }, []);
+  }, [loadLiveConversations]);
 
   useEffect(() => {
     function handleEsc(e) {
@@ -153,18 +308,30 @@ export default function App() {
   }, [helpOpen, selectedProfId]);
 
   const contextRatio = Math.min(1, activeConv.contextTokens / MAX_CONTEXT_TOKENS);
-  const isContextLocked = contextRatio >= CONTEXT_LOCK_RATIO;
+  const isContextLocked = activeConv.inputLocked || contextRatio >= CONTEXT_LOCK_RATIO;
   const isContextWarn = !isContextLocked && contextRatio >= CONTEXT_WARN_RATIO;
 
   const activeResult = activeConv.activeResultId
     ? activeConv.results.find((r) => r.id === activeConv.activeResultId) || null
     : null;
 
-  const pendingCriteriaMsg = [...activeConv.messages]
-    .reverse()
-    .find((m) => m.criteriaDraft && !m.criteriaDraft.confirmed);
+  const pendingCriteriaMsg = !isLiveMode
+    ? [...activeConv.messages]
+        .reverse()
+        .find((m) => m.criteriaDraft && !m.criteriaDraft.confirmed)
+    : null;
 
-  const activeStep = pendingCriteriaMsg ? 2 : activeConv.basePool ? 3 : 1;
+  const activeStep = isLiveMode
+    ? activeConv.liveDraft
+      ? 2
+      : activeConv.liveResult
+        ? 3
+        : 1
+    : pendingCriteriaMsg
+      ? 2
+      : activeConv.basePool
+        ? 3
+        : 1;
 
   const scopeRows = activeResult
     ? activeResult.rows
@@ -196,55 +363,455 @@ export default function App() {
     if (currentUser && !currentUser.isDemo) {
       await logoutUser();
     }
-    // 로그아웃 시 메모리의 심사 대화·관심 후보 상태를 즉시 초기화해 잔존 데이터 노출 방지
-    setCurrentUser(null);
+    clearClientSessionState("");
     setAuthStatus(systemStatus.live ? "unauthenticated" : "offline");
-    setConversations([createEmptyConversation()]);
-    setActiveConvId(null);
-    setSelectedProfId(null);
-    setShortlistIds([]);
-    setShortlistOnly(false);
-    setViewMode("table");
-    setInputText("");
     showToast("안전하게 로그아웃되었습니다.");
   }
 
-  function handleLoginSuccess(user) {
+  async function handleLoginSuccess(user) {
+    setSessionNotice("");
     setCurrentUser(user);
     setAuthStatus("authenticated");
     showToast(`${user.display_name}님, 환영합니다.`);
+    await loadLiveConversations();
   }
 
   function handleDemoLogin() {
+    setSessionNotice("");
     setCurrentUser({
       user_id: "demo-officer",
       display_name: "김담당 주무관",
       isDemo: true,
     });
     setAuthStatus("offline");
+    setConversations([createEmptyConversation()]);
+    setActiveConvId(null);
     showToast("시연용 샘플 담당자로 접속했습니다.");
   }
 
-  function handleToggleShortlist(profId) {
-    const target = MOCK_PROFESSORS.find((p) => p.id === profId);
+  function handleToggleShortlist(itemId) {
+    if (isLiveMode) {
+      setShortlistIds((prev) => {
+        const exists = prev.includes(itemId);
+        showToast(
+          exists
+            ? `지원서 ${itemId} 관심 표시를 해제했습니다.`
+            : `지원서 ${itemId}을(를) 관심 후보에 담았습니다.`
+        );
+        return exists ? prev.filter((id) => id !== itemId) : [...prev, itemId];
+      });
+      return;
+    }
+    const target = MOCK_PROFESSORS.find((p) => p.id === itemId);
     setShortlistIds((prev) => {
-      const exists = prev.includes(profId);
+      const exists = prev.includes(itemId);
       if (exists) {
         if (target) showToast(`${target.name} 교수 관심 표시를 해제했습니다.`);
-        return prev.filter((id) => id !== profId);
+        return prev.filter((id) => id !== itemId);
       }
       if (target) showToast(`${target.name} 교수를 관심 후보에 담았습니다.`);
-      return [...prev, profId];
+      return [...prev, itemId];
     });
   }
 
-  function handleNewChat() {
-    const next = createEmptyConversation(`새 교원 채용 심사 ${conversations.length + 1}`);
-    setConversations((prev) => [next, ...prev]);
-    setActiveConvId(next.id);
+  async function handleSelectConversation(cid) {
+    setActiveConvId(cid);
     setViewMode("table");
     setSelectedProfId(null);
-    showToast("새 채용 심사를 시작했습니다.");
+    setLiveCriteriaError("");
+    setPendingRetry(null);
+    if (isLiveMode) {
+      const target = conversations.find((c) => c.id === cid);
+      if (target?.isLive) {
+        await hydrateLiveConversation(cid, target.activeResultId, livePageSize);
+      }
+    }
+  }
+
+  async function handleLoadMoreConversations() {
+    if (!conversationsNextCursor || loadingMoreConvs) return;
+    setLoadingMoreConvs(true);
+    try {
+      const page = await listConversations({
+        limit: 20,
+        cursor: conversationsNextCursor,
+      });
+      const more = (page?.items || []).map(mapApiConversation);
+      setConversationsNextCursor(page?.next_cursor || null);
+      setConversations((prev) => {
+        const existing = new Set(prev.map((c) => c.id));
+        return [...prev, ...more.filter((m) => !existing.has(m.id))];
+      });
+    } catch (err) {
+      if (err?.status !== 401) showToast(getApiErrorMessage(err));
+    } finally {
+      setLoadingMoreConvs(false);
+    }
+  }
+
+  async function handleNewChat(explicitKey = null) {
+    if (!isLiveMode) {
+      const next = createEmptyConversation(`새 교원 채용 심사 ${conversations.length + 1}`);
+      setConversations((prev) => [next, ...prev]);
+      setActiveConvId(next.id);
+      setViewMode("table");
+      setSelectedProfId(null);
+      showToast("새 채용 심사를 시작했습니다.");
+      return;
+    }
+
+    const idemKey = explicitKey || createIdempotencyKey();
+    setLiveBusy(true);
+    setPendingRetry(null);
+    try {
+      const created = await createConversation({
+        title: `새 교원 채용 심사 ${conversations.length + 1}`,
+        idempotencyKey: idemKey,
+      });
+      const mapped = mapApiConversation(created);
+      setConversations((prev) => [mapped, ...prev.filter((c) => c.isLive)]);
+      setActiveConvId(mapped.id);
+      setViewMode("table");
+      setSelectedProfId(null);
+      setLiveCriteriaError("");
+      showToast("새 채용 심사 대화를 생성했습니다.");
+    } catch (err) {
+      if (err?.status !== 401) {
+        const msg = getApiErrorMessage(err);
+        showToast(msg);
+        if (err?.retryable) {
+          setPendingRetry({
+            label: "새 심사 대화 생성",
+            message: msg,
+            idempotencyKey: idemKey,
+            run: () => handleNewChat(idemKey),
+          });
+        }
+      }
+    } finally {
+      setLiveBusy(false);
+    }
+  }
+
+  async function ensureLiveConversationId(titleHint) {
+    if (activeConv?.isLive) return activeConv.id;
+    const created = await createConversation({
+      title: (titleHint || "새 교원 채용 심사").slice(0, 40),
+    });
+    const mapped = mapApiConversation(created);
+    setConversations((prev) => [mapped, ...prev.filter((c) => c.isLive)]);
+    setActiveConvId(mapped.id);
+    return mapped.id;
+  }
+
+  async function executeLiveSendPrompt(text, asOfVal, explicitKey = null) {
+    const idemKey = explicitKey || createIdempotencyKey();
+    setLiveBusy(true);
+    setLiveCriteriaError("");
+    setPendingRetry(null);
+    try {
+      const cid = await ensureLiveConversationId(text);
+      const res = await sendMessage(cid, {
+        content: text,
+        asOf: asOfVal || null,
+        idempotencyKey: idemKey,
+      });
+      const userMsg = {
+        id: res.user_message_id,
+        role: "user",
+        text: res.content,
+        time: formatIsoTime(res.created_at),
+      };
+      const added = [userMsg];
+      if (res.assistant_message_id) {
+        added.push({
+          id: res.assistant_message_id,
+          role: "assistant",
+          source: "ai",
+          text: res.draft
+            ? "요청하신 내용에서 채용 조건 초안을 추출했습니다. 2단계 조건 카드에서 확인·수정한 뒤 확정해 주세요."
+            : "메시지가 저장되었습니다.",
+          time: formatIsoTime(res.created_at),
+        });
+      }
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === cid
+            ? {
+                ...c,
+                updatedAt: nowTime(),
+                liveDraft: res.draft ?? c.liveDraft,
+                messages: [...c.messages, ...added],
+              }
+            : c
+        )
+      );
+      setInputText("");
+      if (res.draft) {
+        showToast("채용 조건 초안이 준비되었습니다. 2단계에서 확인해 주세요.");
+      } else {
+        showToast("메시지를 저장했습니다.");
+      }
+    } catch (err) {
+      if (err?.status !== 401) {
+        const msg = getApiErrorMessage(err);
+        showToast(msg);
+        if (err?.retryable) {
+          setPendingRetry({
+            label: "질문 전송",
+            message: msg,
+            idempotencyKey: idemKey,
+            run: () => executeLiveSendPrompt(text, asOfVal, idemKey),
+          });
+        }
+      }
+    } finally {
+      setLiveBusy(false);
+    }
+  }
+
+  async function handleLiveSaveCriteria(editedDraft, explicitKey = null) {
+    if (!activeConv?.isLive || !activeConv.liveDraft) return;
+    const payload = buildEditPayload(activeConv.liveDraft, editedDraft);
+    if (!payload) return;
+    const idemKey = explicitKey || createIdempotencyKey();
+    setLiveBusy(true);
+    setLiveCriteriaError("");
+    setPendingRetry(null);
+    try {
+      const updated = await editCriteria(activeConv.id, {
+        payload,
+        idempotencyKey: idemKey,
+      });
+      updateActiveConv((c) => ({ ...c, liveDraft: updated }));
+      showToast(`조건 초안이 버전 ${updated.revision}(으)로 저장되었습니다.`);
+    } catch (err) {
+      if (err?.status === 401) return;
+      const msg = getApiErrorMessage(err);
+      setLiveCriteriaError(msg);
+      if (err?.code === "STALE_VERSION") {
+        const fresh = await getCriteria(activeConv.id).catch(() => null);
+        if (fresh) {
+          updateActiveConv((c) => ({
+            ...c,
+            liveDraft: fresh.draft || null,
+            liveConfirmed: fresh.confirmed || null,
+          }));
+        }
+      } else if (err?.retryable) {
+        setPendingRetry({
+          label: "조건 수정 저장",
+          message: msg,
+          idempotencyKey: idemKey,
+          run: () => handleLiveSaveCriteria(editedDraft, idemKey),
+        });
+      }
+    } finally {
+      setLiveBusy(false);
+    }
+  }
+
+  async function handleLiveCancelCriteria(explicitKey = null) {
+    if (!activeConv?.isLive || !activeConv.liveDraft) return;
+    const { draft_id: draftId, revision } = activeConv.liveDraft;
+    const idemKey = explicitKey || createIdempotencyKey();
+    setLiveBusy(true);
+    setLiveCriteriaError("");
+    setPendingRetry(null);
+    try {
+      await cancelCriteria(activeConv.id, {
+        draftId,
+        revision,
+        idempotencyKey: idemKey,
+      });
+      updateActiveConv((c) => ({ ...c, liveDraft: null }));
+      showToast("조건 초안을 취소했습니다. 기존 후보 목록은 유지됩니다.");
+    } catch (err) {
+      if (err?.status === 401) return;
+      const msg = getApiErrorMessage(err);
+      setLiveCriteriaError(msg);
+      if (err?.code === "STALE_VERSION") {
+        const fresh = await getCriteria(activeConv.id).catch(() => null);
+        if (fresh) {
+          updateActiveConv((c) => ({
+            ...c,
+            liveDraft: fresh.draft || null,
+            liveConfirmed: fresh.confirmed || null,
+          }));
+        }
+      } else if (err?.retryable) {
+        setPendingRetry({
+          label: "초안 취소",
+          message: msg,
+          idempotencyKey: idemKey,
+          run: () => handleLiveCancelCriteria(idemKey),
+        });
+      }
+    } finally {
+      setLiveBusy(false);
+    }
+  }
+
+  async function executeLiveSearchOnly(cid, criteriaVersion, criteriaObj, explicitKey = null) {
+    const searchKey = explicitKey || createIdempotencyKey();
+    setLiveBusy(true);
+    setLiveCriteriaError("");
+    setPendingRetry(null);
+    try {
+      const rawResult = await runFirstSearch(cid, {
+        criteriaVersion,
+        limit: livePageSize,
+        idempotencyKey: searchKey,
+      });
+      const normalized = normalizeLiveResult(rawResult, criteriaObj);
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === cid
+            ? {
+                ...c,
+                activeResultId: normalized.resultId,
+                liveResult: normalized,
+                liveCursorStack: [null],
+                livePageIndex: 0,
+                messages: [
+                  ...c.messages,
+                  {
+                    id: `res-${Date.now()}`,
+                    role: "assistant",
+                    source: "db",
+                    text: `확정 조건 v${normalized.criteriaVersion}으로 검색을 완료했습니다. 전체 ${normalized.totalCount}건이 확인되었습니다.`,
+                    time: nowTime(),
+                  },
+                ],
+              }
+            : c
+        )
+      );
+      setSelectedProfId(null);
+      showToast(`검색 완료: 총 ${normalized.totalCount}건이 확인되었습니다.`);
+    } catch (err) {
+      if (err?.status === 401) return;
+      const msg = getApiErrorMessage(err);
+      setLiveCriteriaError(msg);
+      showToast(msg);
+      if (err?.retryable) {
+        setPendingRetry({
+          label: "첫 검색 실행",
+          message: msg,
+          idempotencyKey: searchKey,
+          run: () =>
+            executeLiveSearchOnly(cid, criteriaVersion, criteriaObj, searchKey),
+        });
+      }
+    } finally {
+      setLiveBusy(false);
+    }
+  }
+
+  async function handleLiveConfirmAndSearch(editedDraft, explicitConfirmKey = null) {
+    if (!activeConv?.isLive || !activeConv.liveDraft) return;
+    const cid = activeConv.id;
+    const confirmKey = explicitConfirmKey || createIdempotencyKey();
+    setLiveBusy(true);
+    setLiveCriteriaError("");
+    setPendingRetry(null);
+    try {
+      let latestDraft = activeConv.liveDraft;
+      const editPayload = buildEditPayload(latestDraft, editedDraft);
+      if (editPayload) {
+        latestDraft = await editCriteria(cid, { payload: editPayload });
+        updateActiveConv((c) => ({ ...c, liveDraft: latestDraft }));
+      }
+      const confirmed = await confirmCriteria(cid, {
+        draftId: latestDraft.draft_id,
+        revision: latestDraft.revision,
+        idempotencyKey: confirmKey,
+      });
+      const confirmedObj = {
+        ...latestDraft,
+        criteria_version: confirmed.criteria_version,
+      };
+      updateActiveConv((c) => ({
+        ...c,
+        liveDraft: null,
+        liveConfirmed: confirmedObj,
+      }));
+      setLiveBusy(false);
+      if (confirmed.search_required) {
+        await executeLiveSearchOnly(cid, confirmed.criteria_version, confirmedObj);
+      }
+    } catch (err) {
+      setLiveBusy(false);
+      if (err?.status === 401) return;
+      const msg = getApiErrorMessage(err);
+      setLiveCriteriaError(msg);
+      if (err?.code === "STALE_VERSION") {
+        const fresh = await getCriteria(cid).catch(() => null);
+        if (fresh) {
+          updateActiveConv((c) => ({
+            ...c,
+            liveDraft: fresh.draft || null,
+            liveConfirmed: fresh.confirmed || null,
+          }));
+        }
+      } else if (err?.retryable) {
+        setPendingRetry({
+          label: "조건 확정",
+          message: msg,
+          idempotencyKey: confirmKey,
+          run: () => handleLiveConfirmAndSearch(editedDraft, confirmKey),
+        });
+      }
+    }
+  }
+
+  async function handleLivePageFetch(nextCursor, nextPageIndex, nextStack, pageSizeOverride = null) {
+    if (!activeConv?.isLive || !activeConv.liveResult) return;
+    const limit = pageSizeOverride ?? livePageSize;
+    setLiveBusy(true);
+    try {
+      const raw = await getSearchResult(activeConv.id, activeConv.liveResult.resultId, {
+        limit,
+        cursor: nextCursor,
+      });
+      const normalized = normalizeLiveResult(
+        raw,
+        activeConv.liveConfirmed || activeConv.liveResult.criteria
+      );
+      updateActiveConv((c) => ({
+        ...c,
+        liveResult: normalized,
+        liveCursorStack: nextStack,
+        livePageIndex: nextPageIndex,
+      }));
+      setSelectedProfId(null);
+    } catch (err) {
+      if (err?.status !== 401) showToast(getApiErrorMessage(err));
+    } finally {
+      setLiveBusy(false);
+    }
+  }
+
+  function handleLiveNextPage() {
+    const nextCursor = activeConv.liveResult?.nextCursor;
+    if (!nextCursor) return;
+    const nextIdx = activeConv.livePageIndex + 1;
+    const nextStack = [...activeConv.liveCursorStack.slice(0, nextIdx), nextCursor];
+    handleLivePageFetch(nextCursor, nextIdx, nextStack);
+  }
+
+  function handleLivePrevPage() {
+    if (activeConv.livePageIndex <= 0) return;
+    const prevIdx = activeConv.livePageIndex - 1;
+    const prevCursor = activeConv.liveCursorStack[prevIdx] ?? null;
+    handleLivePageFetch(prevCursor, prevIdx, activeConv.liveCursorStack);
+  }
+
+  function handleLivePageSizeChange(newSize) {
+    setLivePageSize(newSize);
+    if (activeConv?.liveResult) {
+      handleLivePageFetch(null, 0, [null], newSize);
+    }
   }
 
   function handleDocumentUpload(fileName, fileBytes = null) {
@@ -363,7 +930,12 @@ export default function App() {
 
   function sendPrompt(rawText) {
     const text = rawText.trim();
-    if (!text || isContextLocked) return;
+    if (!text || isContextLocked || liveBusy) return;
+
+    if (isLiveMode) {
+      executeLiveSendPrompt(text, asOfDate);
+      return;
+    }
 
     const userMsg = {
       id: `m-${Date.now()}-u`,
@@ -533,6 +1105,7 @@ export default function App() {
       <>
         <LoginView
           authStatus={authStatus}
+          sessionNotice={sessionNotice}
           textScale={textScale}
           onChangeTextScale={handleScaleChange}
           onOpenHelp={() => setHelpOpen(true)}
@@ -551,6 +1124,7 @@ export default function App() {
 
   const activeMandatoryList =
     activeConv.basePool?.criteria?.mandatory?.filter((m) => m.enabled) || [];
+  const quickButtons = isLiveMode ? LIVE_M1_QUICK_PROMPTS : QUICK_CONDITIONS;
 
   return (
     <div>
@@ -559,12 +1133,11 @@ export default function App() {
         onLogout={handleLogout}
         conversations={conversations}
         activeConv={activeConv}
-        onSelectConv={(id) => {
-          setActiveConvId(id);
-          setViewMode("table");
-          setSelectedProfId(null);
-        }}
-        onNewChat={handleNewChat}
+        onSelectConv={handleSelectConversation}
+        onNewChat={() => handleNewChat()}
+        hasMoreConversations={isLiveMode && Boolean(conversationsNextCursor)}
+        loadingMoreConversations={loadingMoreConvs}
+        onLoadMoreConversations={handleLoadMoreConversations}
         contextRatio={contextRatio}
         isContextWarn={isContextWarn}
         isContextLocked={isContextLocked}
@@ -594,7 +1167,7 @@ export default function App() {
           <span className="step-arrow" aria-hidden="true">→</span>
           <div className={`step-item ${activeStep === 3 ? "active" : ""}`}>
             <span className="step-num">3</span>
-            <span>후보 검토 및 근거 논문 확인</span>
+            <span>후보 검토 및 근거 확인</span>
           </div>
         </div>
       </nav>
@@ -604,6 +1177,32 @@ export default function App() {
           <div className="continued-banner">
             <strong>이전 심사에서 이어받은 화면입니다</strong>
             <span>{activeConv.summaryNote}</span>
+          </div>
+        )}
+
+        {pendingRetry && (
+          <div className="retry-banner" role="alert">
+            <div>
+              <strong>{pendingRetry.label} 중 일시적인 오류가 발생했습니다</strong>
+              <span>{pendingRetry.message}</span>
+            </div>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setPendingRetry(null)}
+              >
+                닫기
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={liveBusy}
+                onClick={() => pendingRetry.run()}
+              >
+                같은 요청으로 다시 시도
+              </button>
+            </div>
           </div>
         )}
 
@@ -634,17 +1233,46 @@ export default function App() {
           onChange={handleFileChange}
         />
 
-        {!activeConv.basePool ? (
+        {isLiveMode || !activeConv.basePool ? (
           <section className="hero-card" aria-label="1단계 채용 기준 입력">
-            <div>
-              <h1 className="hero-title">1단계 · 채용 조건을 입력하거나 공고문을 올려주세요</h1>
-              <p className="hero-desc">
-                조건을 직접 입력하거나 공고 파일을 끌어다 놓으면 자동으로 필수·우대 조건을 정리해
-                드립니다.
-              </p>
+            <div className="followup-head">
+              <div>
+                <h1 className="hero-title">
+                  1단계 · 채용 조건을 입력{isLiveMode ? "해 주세요" : "하거나 공고문을 올려주세요"}
+                </h1>
+                <p className="hero-desc">
+                  {isLiveMode
+                    ? "질문을 입력하면 백엔드 API에서 채용 조건 초안을 구성합니다. 확정된 조건으로 지원서 목록과 근거 자료를 조회합니다."
+                    : "조건을 직접 입력하거나 공고 파일을 끌어다 놓으면 자동으로 필수·우대 조건을 정리해 드립니다."}
+                </p>
+              </div>
+              {isLiveMode && (
+                <label className="criteria-date-row">
+                  <span>기준일(선택):</span>
+                  <input
+                    type="date"
+                    className="criteria-date-input"
+                    value={asOfDate}
+                    disabled={liveBusy}
+                    onChange={(e) => setAsOfDate(e.target.value)}
+                  />
+                </label>
+              )}
             </div>
 
-            <div className="hero-grid">
+            {isLiveMode && activeConv.liveConfirmed && (
+              <div className="active-cond-strip">
+                <strong style={{ color: "#003675", fontWeight: 700 }}>
+                  확정 조건 v{activeConv.liveConfirmed.criteria_version} (기준일{" "}
+                  {activeConv.liveConfirmed.as_of}):
+                </strong>
+                <span className="active-cond-tag">
+                  {formatGroupLabel(activeConv.liveConfirmed.required)}
+                </span>
+              </div>
+            )}
+
+            <div className={isLiveMode ? "search-box-wrap" : "hero-grid"}>
               <div className="search-box-wrap">
                 <form
                   className="search-form"
@@ -656,7 +1284,7 @@ export default function App() {
                   <input
                     type="text"
                     className="search-input"
-                    disabled={isContextLocked}
+                    disabled={isContextLocked || liveBusy}
                     value={inputText}
                     onChange={(e) => setInputText(e.target.value)}
                     onKeyDown={(e) => {
@@ -669,26 +1297,34 @@ export default function App() {
                         sendPrompt(inputText);
                       }
                     }}
-                    placeholder="예: 전자과, 컴공과 박사 중 최근 3년 SCIE 2편 이상인 교수 찾아줘"
+                    placeholder={
+                      isLiveMode
+                        ? "예: 최근 2년 내 유명학회에 1저자로 논문을 낸 교수"
+                        : "예: 전자과, 컴공과 박사 중 최근 3년 SCIE 2편 이상인 교수 찾아줘"
+                    }
                   />
                   <button
                     type="submit"
                     className="btn-primary"
-                    disabled={!inputText.trim() || isContextLocked}
+                    disabled={!inputText.trim() || isContextLocked || liveBusy}
                   >
-                    조건으로 검색
+                    {liveBusy ? "요청 처리 중..." : "조건으로 검색"}
                   </button>
                 </form>
 
                 <div className="quick-cond-row">
-                  <span className="quick-cond-label">자주 쓰는 조건:</span>
-                  {QUICK_CONDITIONS.map((cond) => (
+                  <span className="quick-cond-label">
+                    {isLiveMode ? "M1 지원 예시:" : "자주 쓰는 조건:"}
+                  </span>
+                  {quickButtons.map((cond) => (
                     <button
                       key={cond}
                       type="button"
                       className="quick-cond-btn"
-                      disabled={isContextLocked}
-                      onClick={() => sendPrompt(`${cond} 채용 조건으로 검색해줘`)}
+                      disabled={isContextLocked || liveBusy}
+                      onClick={() =>
+                        sendPrompt(isLiveMode ? cond : `${cond} 채용 조건으로 검색해줘`)
+                      }
                     >
                       {cond}
                     </button>
@@ -696,56 +1332,58 @@ export default function App() {
                 </div>
               </div>
 
-              <div
-                className={`upload-dropzone ${isDraggingFile ? "dragging" : ""}`}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDraggingFile(true);
-                }}
-                onDragLeave={() => setIsDraggingFile(false)}
-                onDrop={handleDropFile}
-              >
-                <div className="upload-card-title">채용 공고 파일 올리기 (드래그 앤 드롭)</div>
-                <div className="upload-card-sub">
-                  지원 형식: PDF · DOCX · HWP · TXT (최대 20MB)
-                </div>
-                <div className="upload-btn-row">
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    style={{ flex: 1 }}
-                    disabled={isContextLocked}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    파일 선택
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    disabled={isContextLocked}
-                    onClick={() =>
-                      handleDocumentUpload("2026_상반기_AI학부_전임교원_채용공고.pdf")
-                    }
-                  >
-                    샘플 체험
-                  </button>
-                </div>
-
-                {activeConv.uploadedDoc && (
-                  <div className="uploaded-file-row">
-                    <span className="uploaded-file-name">
-                      {activeConv.uploadedDoc.fileName} ({activeConv.uploadedDoc.fileSizeLabel})
-                    </span>
+              {!isLiveMode && (
+                <div
+                  className={`upload-dropzone ${isDraggingFile ? "dragging" : ""}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDraggingFile(true);
+                  }}
+                  onDragLeave={() => setIsDraggingFile(false)}
+                  onDrop={handleDropFile}
+                >
+                  <div className="upload-card-title">채용 공고 파일 올리기 (드래그 앤 드롭)</div>
+                  <div className="upload-card-sub">
+                    지원 형식: PDF · DOCX · HWP · TXT (최대 20MB)
+                  </div>
+                  <div className="upload-btn-row">
                     <button
                       type="button"
-                      className="btn-danger-outline"
-                      onClick={handleRemoveDocument}
+                      className="btn-primary"
+                      style={{ flex: 1 }}
+                      disabled={isContextLocked}
+                      onClick={() => fileInputRef.current?.click()}
                     >
-                      삭제
+                      파일 선택
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={isContextLocked}
+                      onClick={() =>
+                        handleDocumentUpload("2026_상반기_AI학부_전임교원_채용공고.pdf")
+                      }
+                    >
+                      샘플 체험
                     </button>
                   </div>
-                )}
-              </div>
+
+                  {activeConv.uploadedDoc && (
+                    <div className="uploaded-file-row">
+                      <span className="uploaded-file-name">
+                        {activeConv.uploadedDoc.fileName} ({activeConv.uploadedDoc.fileSizeLabel})
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-danger-outline"
+                        onClick={handleRemoveDocument}
+                      >
+                        삭제
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </section>
         ) : (
@@ -857,7 +1495,20 @@ export default function App() {
           </section>
         )}
 
-        {pendingCriteriaMsg && (
+        {isLiveMode && activeConv.liveDraft && (
+          <CriteriaCard
+            key={`${activeConv.liveDraft.draft_id}-${activeConv.liveDraft.revision}`}
+            criteria={activeConv.liveDraft}
+            hasExistingPool={Boolean(activeConv.liveResult)}
+            busy={liveBusy}
+            errorMessage={liveCriteriaError}
+            onSaveEdit={handleLiveSaveCriteria}
+            onCancel={handleLiveCancelCriteria}
+            onConfirm={handleLiveConfirmAndSearch}
+          />
+        )}
+
+        {!isLiveMode && pendingCriteriaMsg && (
           <CriteriaCard
             key={pendingCriteriaMsg.id}
             criteria={pendingCriteriaMsg.criteriaDraft}
@@ -870,6 +1521,17 @@ export default function App() {
         )}
 
         <CandidateWorkspace
+          isLiveMode={isLiveMode}
+          liveResult={activeConv.liveResult}
+          liveConfirmed={activeConv.liveConfirmed}
+          livePageNumber={activeConv.livePageIndex + 1}
+          livePageSize={livePageSize}
+          liveHasPrevPage={activeConv.livePageIndex > 0}
+          liveHasNextPage={Boolean(activeConv.liveResult?.nextCursor)}
+          livePagingLoading={liveBusy}
+          onLivePrevPage={handleLivePrevPage}
+          onLiveNextPage={handleLiveNextPage}
+          onLivePageSizeChange={handleLivePageSizeChange}
           activeConv={activeConv}
           displayedRows={displayedRows}
           totalInScope={scopeRows.length}

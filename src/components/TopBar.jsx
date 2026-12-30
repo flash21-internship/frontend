@@ -14,6 +14,9 @@ export default function TopBar({
   activeConv,
   onSelectConv,
   onNewChat,
+  hasMoreConversations = false,
+  loadingMoreConversations = false,
+  onLoadMoreConversations,
   contextRatio,
   isContextWarn,
   isContextLocked,
@@ -130,6 +133,24 @@ export default function TopBar({
                     <span style={{ fontSize: "0.765rem", opacity: 0.75 }}>{c.updatedAt}</span>
                   </button>
                 ))}
+                {hasMoreConversations && onLoadMoreConversations && (
+                  <>
+                    <div className="popover-divider" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="popover-item"
+                      disabled={loadingMoreConversations}
+                      onClick={() => onLoadMoreConversations()}
+                    >
+                      <span>
+                        {loadingMoreConversations
+                          ? "이전 심사 불러오는 중..."
+                          : "이전 심사 더 불러오기"}
+                      </span>
+                    </button>
+                  </>
+                )}
                 <div className="popover-divider" />
                 <button
                   type="button"

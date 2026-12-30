@@ -1,23 +1,411 @@
 import { useEffect, useMemo, useState } from "react";
 import { MOCK_PROFESSORS, TOTAL_DB_PAPERS } from "../data/mockData.js";
+import { collectRuleMap, formatRuleLabel } from "../utils/criteriaModel.js";
 
-export default function CandidateWorkspace({
-  activeConv,
-  displayedRows,
-  totalInScope,
-  viewMode,
-  onChangeViewMode,
-  selectedProfId,
-  onSelectProfId,
-  onSelectResultId,
-  onResetToBasePool,
+function LiveCandidateWorkspace({
+  liveResult,
+  liveConfirmed,
+  selectedId,
+  onSelectId,
   shortlistIds,
   onToggleShortlist,
-  shortlistOnly,
-  onToggleShortlistOnly,
-  sortBy,
-  onChangeSortBy,
+  pageNumber = 1,
+  pageSize = 20,
+  hasPrevPage = false,
+  hasNextPage = false,
+  loadingPage = false,
+  onPrevPage,
+  onNextPage,
+  onChangePageSize,
 }) {
+  const ruleMap = useMemo(
+    () => collectRuleMap(liveConfirmed || liveResult?.criteria),
+    [liveConfirmed, liveResult]
+  );
+
+  if (!liveResult) {
+    return (
+      <section className="roster-section" aria-label="3단계 후보 검토 및 근거 확인">
+        <div className="roster-top">
+          <div>
+            <div className="roster-title-row">
+              <h2 className="roster-title">3단계 · 검색 결과 및 근거 확인</h2>
+            </div>
+            <div className="roster-summary">
+              위 1단계에서 질문을 입력하고 2단계 조건 초안을 확정하면 백엔드 API 결과가 표시됩니다.
+            </div>
+          </div>
+        </div>
+        <div className="db-standby-card">
+          <p className="db-standby-desc">
+            지원서 단위 식별번호(<code>application_id</code>)와 연결 근거 자료는 백엔드 검색
+            응답을 그대로 표시하며, 클라이언트에서 적격 여부를 임의로 재계산하지 않습니다.
+          </p>
+        </div>
+      </section>
+    );
+  }
+
+  const rows = liveResult.rows || [];
+  const unverifiable = liveResult.unverifiable || [];
+  const unverifiableApps = unverifiable.filter((u) => u.application_id);
+  const unverifiableCriteria = unverifiable.filter((u) => !u.application_id);
+
+  const currentIdx = selectedId
+    ? rows.findIndex((r) => r.application_id === selectedId)
+    : -1;
+  const inspectedRow = currentIdx >= 0 ? rows[currentIdx] : null;
+
+  function stepRow(delta) {
+    if (rows.length <= 1 || currentIdx < 0) return;
+    const nextIdx = (currentIdx + delta + rows.length) % rows.length;
+    onSelectId(rows[nextIdx].application_id);
+  }
+
+  return (
+    <section className="roster-section" aria-label="3단계 후보 검토 및 근거 확인">
+      <div className="sr-only" aria-live="polite">
+        {liveResult.label}, 전체 {liveResult.totalCount}건, {pageNumber}페이지 표시 중
+      </div>
+
+      <div className="roster-top">
+        <div>
+          <div className="roster-title-row">
+            <h2 className="roster-title">
+              {liveResult.label} · 확정 조건 v{liveResult.criteriaVersion} (후보군 v
+              {liveResult.candidateVersion})
+            </h2>
+            <span className="roster-count">전체 {liveResult.totalCount}건</span>
+            {liveResult.source === "mock" && (
+              <span className="live-mode-note">모의 검색 응답 (M1 계약 검증용)</span>
+            )}
+          </div>
+          <div className="roster-summary">
+            현재 페이지 {rows.length}건 표시 · 관심 표시 {shortlistIds.length}건
+          </div>
+        </div>
+
+        <div className="roster-controls">
+          <select
+            className="sort-select"
+            value={pageSize}
+            disabled={loadingPage}
+            onChange={(e) => onChangePageSize?.(Number(e.target.value))}
+            aria-label="페이지당 표시 건수"
+          >
+            <option value={10}>10건씩 보기</option>
+            <option value={20}>20건씩 보기</option>
+            <option value={50}>50건씩 보기</option>
+          </select>
+        </div>
+      </div>
+
+      {unverifiable.length > 0 && (
+        <div className="unverified-strip">
+          <strong style={{ fontWeight: 700 }}>확인 불가 항목 ({unverifiable.length}건):</strong>{" "}
+          {unverifiableCriteria.length > 0 && (
+            <span>
+              {unverifiableCriteria
+                .map((u) => {
+                  const rule = ruleMap.get(u.criterion_id);
+                  return `${rule ? formatRuleLabel(rule) : u.criterion_id} (${u.reason})`;
+                })
+                .join(", ")}
+            </span>
+          )}
+          {unverifiableApps.length > 0 && (
+            <div className="unverifiable-chip-row">
+              <span>별도 확인 필요 지원서:</span>
+              {unverifiableApps.map((u, i) => (
+                <span key={`${u.application_id}-${i}`} className="app-id-code warn">
+                  {u.application_id} ({u.reason})
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {rows.length === 0 ? (
+        <div className="empty-roster">
+          <div>확정된 조건을 모두 만족하는 지원서가 0건입니다.</div>
+          <div style={{ fontSize: "0.82rem", color: "#58616A" }}>
+            상단에서 새 질문을 입력하거나 조건을 수정해 다시 검색할 수 있습니다.
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="table-scroll">
+            <table className="portal-table">
+              <caption className="sr-only">지원서 검색 결과 목록</caption>
+              <thead>
+                <tr>
+                  <th scope="col">관심 표시</th>
+                  <th scope="col">지원서 식별번호 (application_id)</th>
+                  <th scope="col">연구 분야</th>
+                  <th scope="col">우대 조건 충족</th>
+                  <th scope="col">근거 자료</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => {
+                  const isStarred = shortlistIds.includes(row.application_id);
+                  return (
+                    <tr
+                      key={row.application_id}
+                      className={
+                        inspectedRow?.application_id === row.application_id
+                          ? "selected"
+                          : ""
+                      }
+                      onClick={() => onSelectId(row.application_id)}
+                    >
+                      <td>
+                        <button
+                          type="button"
+                          className={`star-btn ${isStarred ? "starred" : ""}`}
+                          aria-pressed={isStarred}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleShortlist(row.application_id);
+                          }}
+                        >
+                          {isStarred ? "★ 담김" : "☆ 담기"}
+                        </button>
+                      </td>
+                      <td>
+                        <span className="app-id-code">{row.application_id}</span>
+                      </td>
+                      <td>{row.research_field || "미기재"}</td>
+                      <td>
+                        {row.matched_preferred.length === 0 ? (
+                          <span style={{ color: "#58616A", fontSize: "0.82rem" }}>-</span>
+                        ) : (
+                          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                            {row.matched_preferred.map((cid) => {
+                              const rule = ruleMap.get(cid);
+                              return (
+                                <span key={cid} className="active-cond-tag">
+                                  {rule ? formatRuleLabel(rule) : cid}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn-evidence"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectId(row.application_id);
+                          }}
+                        >
+                          근거 자료 {row.evidence.length}건 보기
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <nav className="krds-pagination" aria-label="서버 커서 페이지 이동">
+            <span className="page-info">
+              전체 {liveResult.totalCount}건 · 현재 {pageNumber}페이지 ({rows.length}건 표시)
+            </span>
+            <div className="page-btn-group">
+              <button
+                type="button"
+                className="page-btn"
+                disabled={!hasPrevPage || loadingPage}
+                onClick={onPrevPage}
+              >
+                이전 페이지
+              </button>
+              <span className="page-btn active" aria-current="page">
+                {pageNumber}
+              </span>
+              <button
+                type="button"
+                className="page-btn"
+                disabled={!hasNextPage || loadingPage}
+                onClick={onNextPage}
+              >
+                {loadingPage ? "불러오는 중..." : "다음 페이지"}
+              </button>
+            </div>
+          </nav>
+        </>
+      )}
+
+      {inspectedRow && (
+        <div
+          className="dossier-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`지원서 ${inspectedRow.application_id} 심사 근거 상세`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onSelectId(null);
+          }}
+        >
+          <aside className="dossier-panel">
+            <div className="dossier-nav">
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={rows.length <= 1 || currentIdx < 0}
+                  onClick={() => stepRow(-1)}
+                >
+                  ← 이전 지원서
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={rows.length <= 1 || currentIdx < 0}
+                  onClick={() => stepRow(1)}
+                >
+                  다음 지원서 →
+                </button>
+                {currentIdx >= 0 && (
+                  <span style={{ fontSize: "0.78rem", color: "#58616A", fontWeight: 700 }}>
+                    {currentIdx + 1} / {rows.length}
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <button
+                  type="button"
+                  className={`star-btn ${
+                    shortlistIds.includes(inspectedRow.application_id) ? "starred" : ""
+                  }`}
+                  onClick={() => onToggleShortlist(inspectedRow.application_id)}
+                >
+                  {shortlistIds.includes(inspectedRow.application_id)
+                    ? "★ 관심 담김"
+                    : "☆ 관심 담기"}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => onSelectId(null)}
+                >
+                  닫기
+                </button>
+              </div>
+            </div>
+
+            <div className="dossier-head">
+              <h2 className="dossier-title">
+                <span>지원서 {inspectedRow.application_id} 심사 근거 상세</span>
+              </h2>
+              <p className="dossier-sub">
+                연구 분야: {inspectedRow.research_field || "미기재"} · 결과 출처:{" "}
+                {liveResult.source}
+              </p>
+            </div>
+
+            <div className="dossier-body">
+              {inspectedRow.matched_preferred.length > 0 && (
+                <div>
+                  <h3 className="dossier-sec-title">충족한 우대 조건</h3>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    {inspectedRow.matched_preferred.map((cid) => {
+                      const rule = ruleMap.get(cid);
+                      return (
+                        <div key={cid} style={{ fontSize: "0.88rem" }}>
+                          <span style={{ color: "#0F766E", fontWeight: 700 }}>✓</span>{" "}
+                          {rule ? formatRuleLabel(rule) : cid}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <h3 className="dossier-sec-title">
+                  연결 근거 자료 ({inspectedRow.evidence.length}건)
+                </h3>
+                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                  {inspectedRow.evidence.map((ev, idx) => {
+                    const linkedRule = ruleMap.get(ev.criterion_id);
+                    return (
+                      <div key={`${ev.id}-${idx}`} className="paper-card">
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "8px",
+                            marginBottom: "4px",
+                          }}
+                        >
+                          <span className={`evidence-type-badge ${ev.type}`}>
+                            {ev.type === "paper" ? "논문" : "프로필"}
+                          </span>
+                          <span className="paper-title">{ev.title}</span>
+                        </div>
+                        <div className="paper-meta">
+                          원문 ID: {ev.id} · 연결 조건:{" "}
+                          {linkedRule ? formatRuleLabel(linkedRule) : ev.criterion_id}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export default function CandidateWorkspace(props) {
+  if (props.isLiveMode) {
+    return (
+      <LiveCandidateWorkspace
+        liveResult={props.liveResult}
+        liveConfirmed={props.liveConfirmed}
+        selectedId={props.selectedProfId}
+        onSelectId={props.onSelectProfId}
+        shortlistIds={props.shortlistIds}
+        onToggleShortlist={props.onToggleShortlist}
+        pageNumber={props.livePageNumber}
+        pageSize={props.livePageSize}
+        hasPrevPage={props.liveHasPrevPage}
+        hasNextPage={props.liveHasNextPage}
+        loadingPage={props.livePagingLoading}
+        onPrevPage={props.onLivePrevPage}
+        onNextPage={props.onLiveNextPage}
+        onChangePageSize={props.onLivePageSizeChange}
+      />
+    );
+  }
+
+  const {
+    activeConv,
+    displayedRows,
+    totalInScope,
+    viewMode,
+    onChangeViewMode,
+    selectedProfId,
+    onSelectProfId,
+    onSelectResultId,
+    onResetToBasePool,
+    shortlistIds,
+    onToggleShortlist,
+    shortlistOnly,
+    onToggleShortlistOnly,
+    sortBy,
+    onChangeSortBy,
+  } = props;
+
   const { basePool, results, activeResultId, uploadedDoc } = activeConv;
 
   const [browseAllDb, setBrowseAllDb] = useState(false);
@@ -29,7 +417,6 @@ export default function CandidateWorkspace({
     ? results.find((r) => r.id === activeResultId) || null
     : null;
 
-  // Reset to page 1 when scope, filter, sort, search, or pageSize changes
   useEffect(() => {
     setCurrentPage(1);
   }, [
@@ -56,7 +443,6 @@ export default function CandidateWorkspace({
   const startIdx = (safePage - 1) * pageSize;
   const pageRows = filteredRows.slice(startIdx, startIdx + pageSize);
 
-  // Page number window (up to 5 buttons centered on safePage)
   const pageNumbers = useMemo(() => {
     const maxButtons = 5;
     let start = Math.max(1, safePage - 2);
@@ -81,7 +467,6 @@ export default function CandidateWorkspace({
     heading = "전체 교수 DB 목록";
   }
 
-  // 동명이인 판별은 현재 페이지가 아닌 전체 필터 결과 기준
   const nameCounts = useMemo(() => {
     const counts = {};
     for (const p of filteredRows) {
@@ -186,7 +571,6 @@ export default function CandidateWorkspace({
           ))}
         </div>
       ) : !showTable ? (
-        /* 1단계(조건 확정 전): 120명을 쭉 늘어놓지 않고 DB 현황 요약만 표시 */
         <div className="db-standby-card">
           <div className="db-standby-stats">
             <span className="db-stat-pill">
@@ -423,7 +807,6 @@ export default function CandidateWorkspace({
                 </table>
               </div>
 
-              {/* KRDS 공식 페이지네이션 */}
               <nav className="krds-pagination" aria-label="후보 목록 페이지 이동">
                 <span className="page-info">
                   총 {filteredRows.length}명 중 {startIdx + 1}–
