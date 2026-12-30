@@ -19,11 +19,28 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - name: 이미지 빌드 후 실행 확인
+      - run: node --test tests/security.test.mjs
+      - name: 이미지 빌드 후 실행 및 보안 헤더·차단 확인
         run: |
           docker build -t app .
           docker run -d --name app -p 8000:8080 app
           curl --fail --retry 15 --retry-delay 1 --retry-all-errors http://localhost:8000/ || { docker logs app; exit 1; }
+
+          # 보안 헤더 및 서버 배너 숨김 확인
+          headers="$(curl -sI http://localhost:8000/)"
+          echo "$headers" | grep -iq '^content-security-policy:'
+          echo "$headers" | grep -iq '^x-content-type-options: nosniff'
+          echo "$headers" | grep -iq '^x-frame-options: DENY'
+          ! echo "$headers" | grep -iq '^server: nginx/'
+
+          # ARTEX 정찰·WAF 우회·경로 탐색 차단 확인
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/.env)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/openapi.json)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/docs)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' 'http://localhost:8000/?limit=-1')" = "400"
+          test "$(curl -s -o /dev/null -w '%{http_code}' --path-as-is 'http://localhost:8000/..%252fetc/passwd')" = "400"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-P: probe' http://localhost:8000/)" = "403"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json; charset=ibm037' -d '{}' http://localhost:8000/)" = "415"
 
   publish:
     if: github.event_name == 'push'

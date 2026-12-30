@@ -19,18 +19,48 @@ function walkFiles(dir) {
   return out;
 }
 
-test("nginx.conf implements ARTEX Defense Playbook edge protections", () => {
+test("nginx.conf implements ARTEX Defense Playbook edge protections with valid PCRE2 escaping", () => {
   const nginx = fs.readFileSync(path.join(ROOT, "nginx.conf"), "utf8");
 
   assert.match(nginx, /server_tokens\s+off;/, "must suppress Nginx version banner");
   assert.match(nginx, /http2_max_concurrent_streams\s+16;/, "must cap HTTP/2 concurrent streams");
-  assert.match(nginx, /%252e/, "must block double-encoded path traversal");
-  assert.match(nginx, /ibm037/i, "must block WAF-evasion charset smuggling");
+
+  // PCRE2 double-quoted backslash escaping guard (\\\\) instead of broken \\)
+  assert.match(
+    nginx,
+    /%255c\|\\\\\\\\\)/,
+    "traversal regex in double-quoted Nginx string must escape backslash as \\\\\\\\"
+  );
+
+  // CL+TE dual request smuggling guard
+  assert.match(nginx, /\$http_content_length/, "must inspect Content-Length for CL+TE smuggling");
+  assert.match(nginx, /\$http_transfer_encoding/, "must inspect Transfer-Encoding for CL+TE smuggling");
+  assert.match(nginx, /if\s*\(\$cl_te\s*=\s*"CT"\)/, "must reject dual CL+TE requests with 400");
+
+  // Negative pagination query guard
+  assert.match(nginx, /\(limit\|offset\|days\)=-/i, "must reject negative limit/offset/days queries");
+
+  // Charset & quoted charset WAF evasion guard
+  assert.match(nginx, /ibm037/i, "must block WAF-evasion non-UTF-8 charsets");
+  assert.match(nginx, /charset\\s\*=\\s\*\\"/, "must block quoted charset WAF evasion");
+
+  // ARTEX markers & NemesIIS X-P header
   assert.match(nginx, /\$http_x_p\s*!=\s*""/, "must block NemesIIS X-P header");
   assert.match(nginx, /artex_test_/, "must block ARTEX string markers");
+  assert.match(nginx, /inject_memshell\\\.aspx/, "must block inject_memshell.aspx marker");
   assert.match(nginx, /artexNullAction9191/, "must trap ARTEX decoy probe paths");
+  assert.match(nginx, /config\\\.json/, "must trap /config.json secret probe");
+
+  // Public API docs, source maps, metrics & debug blocking
   assert.match(nginx, /\\\.map\$/, "must block public .map source maps");
   assert.match(nginx, /openapi\\\.json/, "must block public OpenAPI discovery at edge");
+  assert.match(nginx, /api\/docs/, "must block FastAPI /api/docs at public edge");
+  assert.match(nginx, /metrics/, "must block /metrics discovery at public edge");
+
+  // Deterministic JSON errors & Retry-After >= 120s
+  assert.match(nginx, /location\s+@artex_bad_request/, "must return deterministic JSON for 400");
+  assert.match(nginx, /location\s+@artex_forbidden/, "must return deterministic JSON for 403");
+  assert.match(nginx, /location\s+@artex_unsupported_media/, "must return deterministic JSON for 415");
   assert.match(nginx, /Retry-After\s+3600/, "429 must include Retry-After >= 120s");
   assert.match(nginx, /Cache-Control\s+"no-store"/, "auth/admin routes must set Cache-Control: no-store");
   assert.match(nginx, /X-Content-Type-Options\s+"nosniff"/, "must set nosniff");
