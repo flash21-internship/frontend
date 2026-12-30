@@ -1,0 +1,336 @@
+/**
+ * Frontend M1 structured criteria & search result helpers aligned with
+ * backend PR #10 (app/first_search/contracts.py).
+ *
+ * Strictly stays inside A's UI presentation boundary:
+ * - Never constructs SQL or references source DB tables/columns.
+ * - Treats application_id as an opaque string and never re-judges rows client-side.
+ */
+
+export const LIVE_M1_QUICK_PROMPTS = [
+  "최근 2년 내 유명학회에 1저자로 논문을 낸 교수",
+  "인공지능 또는 로봇 분야에서 최근 2년 내 유명학회에 1저자로 논문을 낸 교수",
+  "로봇 분야에서 최근 3년 내 유명학회에 1저자로 논문을 낸 교수",
+  "데이터베이스 분야에서 최근 2년 내 유명학회에 1저자로 논문을 낸 교수",
+  "SCI 논문 3편 이상 교수",
+];
+
+export const RULE_FIELD_OPTIONS = [
+  { value: "research_field", label: "연구 분야" },
+  { value: "top_first_author_count", label: "유명학회 1저자 논문 수" },
+  { value: "sci_paper_count", label: "SCI 논문 수" },
+];
+
+export function formatRuleLabel(rule) {
+  if (!rule) return "";
+  if (rule.field === "research_field") {
+    return `연구 분야: ${rule.value}`;
+  }
+  if (rule.field === "top_first_author_count") {
+    return `최근 ${rule.years}년 내 유명학회 1저자 논문 ${rule.value}편 이상`;
+  }
+  if (rule.field === "sci_paper_count") {
+    return `SCI 논문 ${rule.value}편 이상`;
+  }
+  return `${rule.field} ${rule.operator} ${rule.value}`;
+}
+
+export function formatGroupLabel(group) {
+  if (!group || !Array.isArray(group.items)) return "";
+  const joiner = group.op === "or" ? " 또는 " : " 및 ";
+  return group.items
+    .map((item) => {
+      if (item && Array.isArray(item.items)) {
+        const inner = formatGroupLabel(item);
+        return group.items.length > 1 ? `(${inner})` : inner;
+      }
+      return formatRuleLabel(item);
+    })
+    .join(joiner);
+}
+
+export function collectGroupRules(group, out = []) {
+  if (!group || !Array.isArray(group.items)) return out;
+  for (const item of group.items) {
+    if (item && Array.isArray(item.items)) {
+      collectGroupRules(item, out);
+    } else if (item && item.id) {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+export function collectRuleMap(criteria) {
+  const map = new Map();
+  if (!criteria) return map;
+  for (const r of collectGroupRules(criteria.required)) {
+    map.set(r.id, r);
+  }
+  for (const r of criteria.preferred || []) {
+    if (r && r.id) map.set(r.id, r);
+  }
+  return map;
+}
+
+export function cloneCriteriaDraft(draft) {
+  return JSON.parse(JSON.stringify(draft));
+}
+
+export function createStructuredRule({ field, value, years = 2, existingIds = [] }) {
+  const taken = new Set(existingIds);
+  let seq = taken.size + 1;
+  let id = `k${seq}`;
+  while (taken.has(id)) {
+    seq += 1;
+    id = `k${seq}`;
+  }
+
+  if (field === "research_field") {
+    const trimmed = String(value ?? "").trim();
+    if (!trimmed) {
+      throw new Error("연구 분야를 입력해 주세요.");
+    }
+    return {
+      id,
+      field: "research_field",
+      operator: "eq",
+      value: trimmed,
+      years: null,
+    };
+  }
+
+  const parsedCount = Number.parseInt(String(value ?? ""), 10);
+  if (!Number.isInteger(parsedCount) || parsedCount < 0 || parsedCount > 100000) {
+    throw new Error("논문 편수는 0 이상의 정수로 입력해 주세요.");
+  }
+
+  if (field === "top_first_author_count") {
+    const parsedYears = Number.parseInt(String(years ?? ""), 10);
+    if (!Number.isInteger(parsedYears) || parsedYears < 1 || parsedYears > 100) {
+      throw new Error("기간(년)은 1~100 사이 정수로 입력해 주세요.");
+    }
+    return {
+      id,
+      field: "top_first_author_count",
+      operator: "gte",
+      value: parsedCount,
+      years: parsedYears,
+    };
+  }
+
+  return {
+    id,
+    field: "sci_paper_count",
+    operator: "gte",
+    value: parsedCount,
+    years: null,
+  };
+}
+
+export function updateRuleInGroup(group, ruleId, patch) {
+  if (!group || !Array.isArray(group.items)) return group;
+  return {
+    ...group,
+    items: group.items.map((item) => {
+      if (item && Array.isArray(item.items)) {
+        return updateRuleInGroup(item, ruleId, patch);
+      }
+      if (item && item.id === ruleId) {
+        return { ...item, ...patch };
+      }
+      return item;
+    }),
+  };
+}
+
+export function removeRuleFromGroup(group, ruleId) {
+  if (!group || !Array.isArray(group.items)) return group;
+  const nextItems = [];
+  for (const item of group.items) {
+    if (item && Array.isArray(item.items)) {
+      const cleaned = removeRuleFromGroup(item, ruleId);
+      if (cleaned.items.length > 0) {
+        nextItems.push(cleaned);
+      }
+    } else if (item && item.id !== ruleId) {
+      nextItems.push(item);
+    }
+  }
+  return {
+    ...group,
+    items: nextItems,
+  };
+}
+
+const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+
+function sanitizeRule(rule) {
+  if (!rule) return rule;
+  if (rule.field === "research_field") {
+    return {
+      ...rule,
+      value: String(rule.value ?? "").trim(),
+      years: null,
+    };
+  }
+  if (rule.field === "top_first_author_count") {
+    return {
+      ...rule,
+      value: Number.parseInt(String(rule.value ?? 0), 10),
+      years: Number.parseInt(String(rule.years ?? 1), 10),
+    };
+  }
+  return {
+    ...rule,
+    value: Number.parseInt(String(rule.value ?? 0), 10),
+    years: null,
+  };
+}
+
+function sanitizeGroup(group) {
+  if (!group || !Array.isArray(group.items)) return group;
+  return {
+    ...group,
+    items: group.items.map((item) =>
+      item && Array.isArray(item.items) ? sanitizeGroup(item) : sanitizeRule(item)
+    ),
+  };
+}
+
+export function sanitizeCriteriaDraft(draft) {
+  if (!draft) return draft;
+  return {
+    ...draft,
+    as_of: String(draft.as_of ?? "").trim(),
+    required: sanitizeGroup(draft.required),
+    preferred: (draft.preferred || []).map(sanitizeRule),
+  };
+}
+
+export function validateCriteriaDraft(draft) {
+  const sanitized = sanitizeCriteriaDraft(draft);
+  if (!sanitized || !DATE_RE.test(sanitized.as_of)) {
+    return {
+      ok: false,
+      error: "기준일은 YYYY-MM-DD 형식으로 입력해 주세요.",
+      sanitized,
+    };
+  }
+  const reqRules = collectGroupRules(sanitized.required);
+  const prefRules = sanitized.preferred || [];
+  if (reqRules.length === 0) {
+    return {
+      ok: false,
+      error: "필수 조건은 최소 1개 이상 필요합니다.",
+      sanitized,
+    };
+  }
+  if (prefRules.length > 20) {
+    return {
+      ok: false,
+      error: "우대 조건은 최대 20개까지 등록할 수 있습니다.",
+      sanitized,
+    };
+  }
+  if (reqRules.length + prefRules.length > 40) {
+    return {
+      ok: false,
+      error: "전체 조건은 최대 40개까지 등록할 수 있습니다.",
+      sanitized,
+    };
+  }
+  for (const r of [...reqRules, ...prefRules]) {
+    if (r.field === "research_field") {
+      if (!r.value || r.value.length > 100) {
+        return {
+          ok: false,
+          error: "연구 분야 입력란이 비어 있거나 100자를 초과했습니다.",
+          sanitized,
+        };
+      }
+    } else if (!Number.isInteger(r.value) || r.value < 0 || r.value > 100000) {
+      return {
+        ok: false,
+        error: "논문 편수는 0 이상 100,000 이하의 정수로 입력해 주세요.",
+        sanitized,
+      };
+    } else if (
+      r.field === "top_first_author_count" &&
+      (!Number.isInteger(r.years) || r.years < 1 || r.years > 100)
+    ) {
+      return {
+        ok: false,
+        error: "기간(년)은 1~100 사이의 정수로 입력해 주세요.",
+        sanitized,
+      };
+    }
+  }
+  return { ok: true, error: "", sanitized };
+}
+
+/**
+ * Build a strict Edit payload matching backend `app/first_search/contracts.py` (`extra="forbid"`).
+ * Only includes changed non-null fields (`as_of`, `required`, `preferred`).
+ * Returns null if no fields changed.
+ */
+export function buildEditPayload(originalDraft, editedDraft) {
+  if (!originalDraft || !editedDraft) return null;
+  const cleanOrig = sanitizeCriteriaDraft(originalDraft);
+  const cleanEdit = sanitizeCriteriaDraft(editedDraft);
+  const payload = {
+    draft_id: originalDraft.draft_id,
+    revision: originalDraft.revision,
+  };
+  let changed = false;
+
+  if (cleanEdit.as_of && cleanEdit.as_of !== cleanOrig.as_of) {
+    payload.as_of = cleanEdit.as_of;
+    changed = true;
+  }
+  if (
+    cleanEdit.required &&
+    JSON.stringify(cleanEdit.required) !== JSON.stringify(cleanOrig.required)
+  ) {
+    payload.required = cleanEdit.required;
+    changed = true;
+  }
+  if (
+    Array.isArray(cleanEdit.preferred) &&
+    JSON.stringify(cleanEdit.preferred) !== JSON.stringify(cleanOrig.preferred || [])
+  ) {
+    payload.preferred = cleanEdit.preferred;
+    changed = true;
+  }
+
+  return changed ? payload : null;
+}
+
+/**
+ * Convert backend Result (`POST /search` or `GET /results/{rid}`) into the unified
+ * CandidateWorkspace shape without re-evaluating eligibility or fabricating fields.
+ */
+export function normalizeLiveResult(apiResult, criteria = null) {
+  const rows = (apiResult.items || []).map((row) => ({
+    application_id: String(row.application_id),
+    research_field: row.research_field ?? null,
+    evidence: Array.isArray(row.evidence) ? row.evidence : [],
+    matched_preferred: Array.isArray(row.matched_preferred) ? row.matched_preferred : [],
+  }));
+
+  return {
+    isLive: true,
+    id: apiResult.label || `R${apiResult.candidate_version ?? 1}`,
+    resultId: apiResult.result_id,
+    label: apiResult.label || `R${apiResult.candidate_version ?? 1}`,
+    source: apiResult.source || "mock",
+    criteriaVersion: apiResult.criteria_version,
+    candidateVersion: apiResult.candidate_version,
+    baseResultId: apiResult.base_result_id ?? null,
+    totalCount: Number(apiResult.total ?? rows.length),
+    rows,
+    unverifiable: Array.isArray(apiResult.unverifiable) ? apiResult.unverifiable : [],
+    nextCursor: apiResult.next_cursor ?? null,
+    criteria,
+  };
+}
