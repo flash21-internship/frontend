@@ -9,6 +9,8 @@ const SCALE_OPTIONS = [
 
 export default function TopBar({
   currentUser,
+  isLiveMode = false,
+  busy = false,
   onLogout,
   conversations,
   activeConv,
@@ -156,6 +158,7 @@ export default function TopBar({
                   type="button"
                   role="menuitem"
                   className="popover-item"
+                  disabled={busy}
                   onClick={() => {
                     onNewChat();
                     setSessionOpen(false);
@@ -210,7 +213,7 @@ export default function TopBar({
                   <span>교수 DB: {systemStatus.db ? "정상" : "연결 대기"}</span>
                   <span>AI 분석: {systemStatus.ai ? "정상" : "연결 대기"}</span>
                 </div>
-                {!isContextLocked && (
+                {!isLiveMode && !isContextLocked && onSimulateContextFull && (
                   <>
                     <div className="popover-divider" />
                     <button
@@ -230,7 +233,12 @@ export default function TopBar({
             )}
           </div>
 
-          <button type="button" className="btn-secondary" onClick={onNewChat}>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={busy}
+            onClick={onNewChat}
+          >
             + 새 심사
           </button>
 

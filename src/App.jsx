@@ -163,6 +163,9 @@ export default function App() {
 
   const fileInputRef = useRef(null);
   const toastTimerRef = useRef(null);
+  const livePageSizeRef = useRef(livePageSize);
+  livePageSizeRef.current = livePageSize;
+  const newChatInFlightRef = useRef(false);
 
   const isLiveMode = Boolean(currentUser && !currentUser.isDemo);
   const currentConvId = activeConvId || conversations[0]?.id;
@@ -258,13 +261,26 @@ export default function App() {
       const mapped = items.map(mapApiConversation);
       setConversations(mapped);
       setActiveConvId(mapped[0].id);
-      await hydrateLiveConversation(mapped[0].id, mapped[0].activeResultId, livePageSize);
+      await hydrateLiveConversation(
+        mapped[0].id,
+        mapped[0].activeResultId,
+        livePageSizeRef.current
+      );
     } catch (err) {
       if (err?.status !== 401) {
         showToast(getApiErrorMessage(err));
       }
     }
-  }, [hydrateLiveConversation, livePageSize, showToast]);
+  }, [hydrateLiveConversation, showToast]);
+
+  const loadLiveConversationsRef = useRef(loadLiveConversations);
+  loadLiveConversationsRef.current = loadLiveConversations;
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -283,7 +299,7 @@ export default function App() {
         if (authRes.status === "authenticated") {
           setCurrentUser(authRes.user);
           setAuthStatus("authenticated");
-          await loadLiveConversations();
+          await loadLiveConversationsRef.current();
         } else {
           setCurrentUser(null);
           setAuthStatus(authRes.status);
@@ -292,9 +308,8 @@ export default function App() {
     );
     return () => {
       active = false;
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
-  }, [loadLiveConversations]);
+  }, []);
 
   useEffect(() => {
     function handleEsc(e) {
@@ -487,6 +502,8 @@ export default function App() {
       return;
     }
 
+    if (liveBusy || newChatInFlightRef.current) return;
+    newChatInFlightRef.current = true;
     const idemKey = explicitKey || createIdempotencyKey();
     setLiveBusy(true);
     setPendingRetry(null);
@@ -517,6 +534,7 @@ export default function App() {
         }
       }
     } finally {
+      newChatInFlightRef.current = false;
       setLiveBusy(false);
     }
   }
@@ -978,6 +996,7 @@ export default function App() {
       ...conv,
       updatedAt: nowTime(),
       basePool: basePoolObj,
+      results: [],
       activeResultId: null,
       contextTokens: Math.min(MAX_CONTEXT_TOKENS, conv.contextTokens + 1480),
       messages: [
@@ -1196,6 +1215,8 @@ export default function App() {
     <div>
       <TopBar
         currentUser={currentUser}
+        isLiveMode={isLiveMode}
+        busy={liveBusy}
         onLogout={handleLogout}
         conversations={conversations}
         activeConv={activeConv}
@@ -1207,7 +1228,7 @@ export default function App() {
         contextRatio={contextRatio}
         isContextWarn={isContextWarn}
         isContextLocked={isContextLocked}
-        onSimulateContextFull={handleSimulateContextFull}
+        onSimulateContextFull={isLiveMode ? null : handleSimulateContextFull}
         onOpenDocView={() => setViewMode("doc")}
         textScale={textScale}
         onChangeTextScale={handleScaleChange}
@@ -1274,20 +1295,42 @@ export default function App() {
 
         {isContextLocked && (
           <div className="lock-banner" role="alert">
-            <div>
-              <strong>현재 심사 대화 용량이 가득 찼습니다</strong>
-              <span>
-                지금까지 확정한 채용 조건과 후보 목록을 그대로 정리해 새 화면에서 이어서 검색할 수
-                있습니다.
-              </span>
-            </div>
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={handleContinueInNewChat}
-            >
-              내용 정리 후 새 화면에서 이어가기
-            </button>
+            {isLiveMode ? (
+              <>
+                <div>
+                  <strong>현재 심사 대화 입력이 잠겨 있습니다</strong>
+                  <span>
+                    새 심사 대화를 생성해 이어서 검색해 주세요. (16K 대화 요약 자동 복원은 M3
+                    A-08에서 연동됩니다.)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={liveBusy}
+                  onClick={() => handleNewChat()}
+                >
+                  + 새 심사 시작하기
+                </button>
+              </>
+            ) : (
+              <>
+                <div>
+                  <strong>현재 심사 대화 용량이 가득 찼습니다</strong>
+                  <span>
+                    지금까지 확정한 채용 조건과 후보 목록을 그대로 정리해 새 화면에서 이어서
+                    검색할 수 있습니다.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={handleContinueInNewChat}
+                >
+                  내용 정리 후 새 화면에서 이어가기
+                </button>
+              </>
+            )}
           </div>
         )}
 
@@ -1605,6 +1648,7 @@ export default function App() {
         )}
 
         <CandidateWorkspace
+          key={activeConv.id}
           isLiveMode={isLiveMode}
           liveResult={activeConv.liveResult}
           liveConfirmed={activeConv.liveConfirmed}

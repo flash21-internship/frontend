@@ -19,8 +19,12 @@ function walkFiles(dir) {
   return out;
 }
 
-test("nginx.conf implements ARTEX Defense Playbook edge protections with valid PCRE2 escaping", () => {
-  const nginx = fs.readFileSync(path.join(ROOT, "nginx.conf"), "utf8");
+test("nginx.conf active directives pin ARTEX Defense Playbook edge protections with valid PCRE2 escaping", () => {
+  const nginxRaw = fs.readFileSync(path.join(ROOT, "nginx.conf"), "utf8");
+  const nginx = nginxRaw
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("#"))
+    .join("\n");
 
   assert.match(nginx, /server_tokens\s+off;/, "must suppress Nginx version banner");
   assert.match(nginx, /http2_max_concurrent_streams\s+16;/, "must cap HTTP/2 concurrent streams");

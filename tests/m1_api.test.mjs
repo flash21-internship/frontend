@@ -18,8 +18,10 @@ import {
   logoutUser,
   resetAuthStateForTest,
   runFirstSearch,
+  runMockCriteriaSearch,
   sendMessage,
   setUnauthorizedHandler,
+  simulateChatReply,
 } from "../src/services/api.js";
 import {
   buildEditPayload,
@@ -369,4 +371,49 @@ test("M1 API client handles 401 session expiry, 409 STALE_VERSION, 422 UNVERIFIA
     globalThis.fetch = originalFetch;
     resetAuthStateForTest();
   }
+});
+
+test("offline demo parser handles generic wording, PhD + paper bounds, rank ranges, and step-1 custom prompts", () => {
+  const mk = (label) => ({
+    mandatory: [{ id: "m1", label, enabled: true }],
+    preferred: [],
+    unverified: [],
+  });
+
+  // Generic '검색' no longer triggers 정보검색 over-filtering
+  const deptRes = runMockCriteriaSearch({
+    criteria: mk("전자과, 컴공과 교수 채용 조건으로 검색해줘"),
+  });
+  assert.equal(deptRes.totalCount, 48);
+
+  // '박사' does not short-circuit other numeric constraints
+  const phdPaperRes = runMockCriteriaSearch({
+    criteria: mk("박사 최근 3년 SCIE 4편 이상"),
+  });
+  assert.equal(phdPaperRes.totalCount, 67);
+
+  // '부교수 이상' includes both 부교수 and 정교수
+  const rankRes = runMockCriteriaSearch({
+    criteria: mk("부교수 이상"),
+  });
+  assert.equal(rankRes.totalCount, 79);
+
+  // Step-1 numeric/rank quick prompts produce custom criteria instead of default fallback
+  const paperPrompt = simulateChatReply({
+    text: "최근 3년 SCIE 4편 이상 채용 조건으로 검색해줘",
+    activePool: null,
+    activeResult: null,
+    uploadedDoc: null,
+  });
+  assert.equal(paperPrompt.criteriaDraft.mandatory.length, 1);
+  assert.equal(paperPrompt.criteriaDraft.mandatory[0].label, "최근 3년 SCIE 4편 이상");
+
+  const rankPrompt = simulateChatReply({
+    text: "부교수 이상 채용 조건으로 검색해줘",
+    activePool: null,
+    activeResult: null,
+    uploadedDoc: null,
+  });
+  assert.equal(rankPrompt.criteriaDraft.mandatory.length, 1);
+  assert.equal(rankPrompt.criteriaDraft.mandatory[0].label, "부교수 이상");
 });

@@ -474,7 +474,7 @@ const AREA_ALIASES = [
   { targets: ["자연어처리", "LLM", "LLM 평가"], keywords: ["자연어", "nlp", "llm", "언어모델"] },
   { targets: ["컴퓨터비전", "온디바이스 AI", "경량화"], keywords: ["비전", "vision", "온디바이스", "경량화"] },
   { targets: ["데이터베이스", "벡터 검색", "분산시스템"], keywords: ["데이터베이스", "db", "벡터", "분산"] },
-  { targets: ["정보검색"], keywords: ["정보검색", "검색", "ir", "rag"] },
+  { targets: ["정보검색"], keywords: ["정보검색", "ir"] },
   { targets: ["멀티모달", "문서 이해"], keywords: ["멀티모달", "문서"] },
   { targets: ["AI 안전성"], keywords: ["안전성", "safety", "평가"] },
 ];
@@ -482,15 +482,10 @@ const AREA_ALIASES = [
 function matchesNaturalCriterion(prof, rawLabel) {
   const text = rawLabel.toLowerCase();
 
-  if (
-    text.includes("박사") &&
-    !text.match(/20\d{2}/) &&
-    !DEPT_ALIASES.some((d) => d.keywords.some((k) => text.includes(k)))
-  ) {
-    return true;
-  }
-
   let matchedAnyDimension = false;
+  if (text.includes("박사")) {
+    matchedAnyDimension = true;
+  }
 
   const matchedDepts = DEPT_ALIASES.filter((d) =>
     d.keywords.some((k) => text.includes(k))
@@ -508,13 +503,22 @@ function matchesNaturalCriterion(prof, rawLabel) {
     if (!matchedUnivs.some((u) => prof.affiliation.includes(u))) return false;
   }
 
-  const ranks = [];
-  if (text.includes("부교수")) ranks.push("부교수");
-  if (text.includes("조교수")) ranks.push("조교수");
-  if (text.includes("정교수")) ranks.push("정교수");
-  if (ranks.length > 0) {
+  const ranks = new Set();
+  if (/조교수\s*이상/.test(text)) {
+    ranks.add("조교수");
+    ranks.add("부교수");
+    ranks.add("정교수");
+  } else if (/부교수\s*이상/.test(text)) {
+    ranks.add("부교수");
+    ranks.add("정교수");
+  } else {
+    if (text.includes("부교수")) ranks.add("부교수");
+    if (text.includes("조교수")) ranks.add("조교수");
+    if (text.includes("정교수")) ranks.add("정교수");
+  }
+  if (ranks.size > 0) {
     matchedAnyDimension = true;
-    if (!ranks.includes(prof.rank)) return false;
+    if (!ranks.has(prof.rank)) return false;
   }
 
   const firstAuthorMatch = text.match(/주저자\s*(\d+)\s*편/);
@@ -728,12 +732,17 @@ export function simulateChatReply({ text, activePool, activeResult, uploadedDoc 
 
   if (hasFilterHint || q.includes("채용") || q.includes("교수") || q.includes("조건")) {
     const draft = createDefaultCriteria("chat");
-    const hasCustomDeptOrUniv =
-      DEPT_ALIASES.some((d) => d.keywords.some((k) => q.toLowerCase().includes(k))) ||
-      UNIV_ALIASES.some((u) => u.keywords.some((k) => q.toLowerCase().includes(k)));
-    if (hasCustomDeptOrUniv) {
+    const lowerQ = q.toLowerCase();
+    const hasCustomConstraint =
+      DEPT_ALIASES.some((d) => d.keywords.some((k) => lowerQ.includes(k))) ||
+      UNIV_ALIASES.some((u) => u.keywords.some((k) => lowerQ.includes(k))) ||
+      AREA_ALIASES.some((a) => a.keywords.some((k) => lowerQ.includes(k))) ||
+      /\d+\s*편|부교수|조교수|정교수/.test(q);
+    if (hasCustomConstraint) {
+      const cleanedLabel =
+        q.replace(/\s*채용\s*조건으로\s*검색해줘\s*$/, "").trim() || q;
       draft.mandatory = [
-        { id: `m-custom-${Date.now()}`, label: q, enabled: true, field: "custom" },
+        { id: `m-custom-${Date.now()}`, label: cleanedLabel, enabled: true, field: "custom" },
       ];
       draft.preferred = [];
     }
