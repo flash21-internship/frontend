@@ -27,6 +27,7 @@ import {
   buildEditPayload,
   collectRuleMap,
   createStructuredRule,
+  formatEvidenceTypeLabel,
   formatGroupLabel,
   formatRuleLabel,
   normalizeLiveResult,
@@ -416,4 +417,110 @@ test("offline demo parser handles generic wording, PhD + paper bounds, rank rang
   });
   assert.equal(rankPrompt.criteriaDraft.mandatory.length, 1);
   assert.equal(rankPrompt.criteriaDraft.mandatory[0].label, "부교수 이상");
+});
+
+test("criteriaModel supports backend M1 degree and career rules and evidence badges", () => {
+  const degreeRule = createStructuredRule({
+    field: "degree",
+    major: " 컴퓨터공학 ",
+    level: " 박사 ",
+    existingIds: ["k1"],
+  });
+  assert.deepEqual(degreeRule, {
+    id: "k2",
+    field: "degree",
+    operator: "eq",
+    value: { level: "박사", major: "컴퓨터공학" },
+    years: null,
+  });
+  assert.equal(formatRuleLabel(degreeRule), "컴퓨터공학 박사학위");
+
+  const careerRule = createStructuredRule({
+    field: "career",
+    workplace: " 산업체 ",
+    minYears: "5",
+    existingIds: ["k1", "k2"],
+  });
+  assert.deepEqual(careerRule, {
+    id: "k3",
+    field: "career",
+    operator: "gte",
+    value: { workplace: "산업체", min_years: 5 },
+    years: null,
+  });
+  assert.equal(formatRuleLabel(careerRule), "산업체 경력 5년 이상");
+
+  assert.equal(formatEvidenceTypeLabel("paper"), "논문");
+  assert.equal(formatEvidenceTypeLabel("profile"), "프로필");
+  assert.equal(formatEvidenceTypeLabel("degree"), "학위");
+  assert.equal(formatEvidenceTypeLabel("career"), "경력");
+
+  const draft = {
+    draft_id: "33333333-3333-4333-8333-333333333333",
+    revision: 1,
+    as_of: "2026-12-31",
+    required: { op: "and", items: [degreeRule, careerRule] },
+    preferred: [],
+    unverifiable: [],
+  };
+
+  const valid = validateCriteriaDraft(draft);
+  assert.equal(valid.ok, true);
+  assert.equal(buildEditPayload(draft, valid.sanitized), null);
+
+  // Invalid degree (empty major) and invalid career (min_years out of range)
+  const badDegree = {
+    ...draft,
+    required: updateRuleInGroup(draft.required, "k2", {
+      value: { level: "박사", major: "   " },
+    }),
+  };
+  assert.equal(validateCriteriaDraft(badDegree).ok, false);
+
+  const badCareer = {
+    ...draft,
+    required: updateRuleInGroup(draft.required, "k3", {
+      value: { workplace: "산업체", min_years: 0 },
+    }),
+  };
+  assert.equal(validateCriteriaDraft(badCareer).ok, false);
+
+  // Strict Edit payload detects nested degree/career edits
+  const edited = {
+    ...draft,
+    required: updateRuleInGroup(draft.required, "k3", {
+      value: { workplace: "산업체", min_years: 7 },
+    }),
+  };
+  const payload = buildEditPayload(draft, edited);
+  assert.deepEqual(Object.keys(payload).sort(), ["draft_id", "required", "revision"]);
+  assert.equal(payload.required.items[1].value.min_years, 7);
+
+  // normalizeLiveResult preserves degree & career evidence items
+  const res = normalizeLiveResult(
+    {
+      result_id: "44444444-4444-4444-8444-444444444444",
+      label: "R1",
+      source: "mock",
+      criteria_version: 1,
+      candidate_version: 1,
+      total: 1,
+      items: [
+        {
+          application_id: "A01",
+          research_field: null,
+          evidence: [
+            { id: "E01", type: "degree", title: "컴퓨터공학 박사", criterion_id: "k2" },
+            { id: "C01", type: "career", title: "가상전자 연구원", criterion_id: "k3" },
+          ],
+          matched_preferred: [],
+        },
+      ],
+      unverifiable: [],
+      next_cursor: null,
+    },
+    draft
+  );
+  assert.equal(res.rows[0].evidence[0].type, "degree");
+  assert.equal(res.rows[0].evidence[1].type, "career");
 });

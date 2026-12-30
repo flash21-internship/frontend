@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { MOCK_PROFESSORS, TOTAL_DB_PAPERS } from "../data/mockData.js";
-import { collectRuleMap, formatRuleLabel } from "../utils/criteriaModel.js";
+import {
+  collectRuleMap,
+  formatEvidenceTypeLabel,
+  formatRuleLabel,
+} from "../utils/criteriaModel.js";
 
 function LiveCandidateWorkspace({
   liveResult,
@@ -360,7 +364,7 @@ function LiveCandidateWorkspace({
                           }}
                         >
                           <span className={`evidence-type-badge ${ev.type}`}>
-                            {ev.type === "paper" ? "논문" : "프로필"}
+                            {formatEvidenceTypeLabel(ev.type)}
                           </span>
                           <span className="paper-title">{ev.title}</span>
                         </div>

@@ -10,16 +10,31 @@
 export const LIVE_M1_QUICK_PROMPTS = [
   "최근 2년 내 유명학회에 1저자로 논문을 낸 교수",
   "인공지능 또는 로봇 분야에서 최근 2년 내 유명학회에 1저자로 논문을 낸 교수",
-  "로봇 분야에서 최근 3년 내 유명학회에 1저자로 논문을 낸 교수",
-  "데이터베이스 분야에서 최근 2년 내 유명학회에 1저자로 논문을 낸 교수",
+  "컴퓨터공학 박사학위 소지자",
+  "산업체 경력이 5년 이상인 지원자",
+  "컴퓨터공학 박사이면서 최근 2년 내 유명학회에 1저자로 논문을 낸 지원자",
+  "로봇 분야에서 최근 3년 내 유명학회에 1저자로 논문을 낸 지원자",
   "SCI 논문 3편 이상 교수",
 ];
 
 export const RULE_FIELD_OPTIONS = [
   { value: "research_field", label: "연구 분야" },
   { value: "top_first_author_count", label: "유명학회 1저자 논문 수" },
+  { value: "degree", label: "학위" },
+  { value: "career", label: "경력" },
   { value: "sci_paper_count", label: "SCI 논문 수" },
 ];
+
+const EVIDENCE_TYPE_LABELS = {
+  paper: "논문",
+  profile: "프로필",
+  degree: "학위",
+  career: "경력",
+};
+
+export function formatEvidenceTypeLabel(type) {
+  return EVIDENCE_TYPE_LABELS[type] || String(type ?? "근거");
+}
 
 export function formatRuleLabel(rule) {
   if (!rule) return "";
@@ -28,6 +43,17 @@ export function formatRuleLabel(rule) {
   }
   if (rule.field === "top_first_author_count") {
     return `최근 ${rule.years}년 내 유명학회 1저자 논문 ${rule.value}편 이상`;
+  }
+  if (rule.field === "degree") {
+    const major = String(rule.value?.major ?? "").trim();
+    const level = String(rule.value?.level ?? "").trim();
+    const levelLabel = level && !level.endsWith("학위") ? `${level}학위` : level;
+    return [major, levelLabel].filter(Boolean).join(" ") || "학위 조건";
+  }
+  if (rule.field === "career") {
+    const workplace = String(rule.value?.workplace ?? "").trim();
+    const minYears = rule.value?.min_years ?? 1;
+    return `${workplace} 경력 ${minYears}년 이상`.trim();
   }
   if (rule.field === "sci_paper_count") {
     return `SCI 논문 ${rule.value}편 이상`;
@@ -77,7 +103,16 @@ export function cloneCriteriaDraft(draft) {
   return JSON.parse(JSON.stringify(draft));
 }
 
-export function createStructuredRule({ field, value, years = 2, existingIds = [] }) {
+export function createStructuredRule({
+  field,
+  value,
+  years = 2,
+  level = "",
+  major = "",
+  workplace = "",
+  minYears = 5,
+  existingIds = [],
+}) {
   const taken = new Set(existingIds);
   let seq = taken.size + 1;
   let id = `k${seq}`;
@@ -88,14 +123,50 @@ export function createStructuredRule({ field, value, years = 2, existingIds = []
 
   if (field === "research_field") {
     const trimmed = String(value ?? "").trim();
-    if (!trimmed) {
-      throw new Error("연구 분야를 입력해 주세요.");
+    if (!trimmed || trimmed.length > 100 || trimmed.includes("\0")) {
+      throw new Error("연구 분야를 1~100자 이내로 입력해 주세요.");
     }
     return {
       id,
       field: "research_field",
       operator: "eq",
       value: trimmed,
+      years: null,
+    };
+  }
+
+  if (field === "degree") {
+    const cleanMajor = String(major ?? "").trim();
+    const cleanLevel = String(level ?? "").trim();
+    if (!cleanMajor || cleanMajor.length > 100 || cleanMajor.includes("\0")) {
+      throw new Error("전공을 1~100자 이내로 입력해 주세요.");
+    }
+    if (!cleanLevel || cleanLevel.length > 100 || cleanLevel.includes("\0")) {
+      throw new Error("학위 구분(예: 박사, 석사)을 1~100자 이내로 입력해 주세요.");
+    }
+    return {
+      id,
+      field: "degree",
+      operator: "eq",
+      value: { level: cleanLevel, major: cleanMajor },
+      years: null,
+    };
+  }
+
+  if (field === "career") {
+    const cleanWorkplace = String(workplace ?? "").trim();
+    const parsedMinYears = Number.parseInt(String(minYears ?? ""), 10);
+    if (!cleanWorkplace || cleanWorkplace.length > 100 || cleanWorkplace.includes("\0")) {
+      throw new Error("근무처/경력 구분(예: 산업체)을 1~100자 이내로 입력해 주세요.");
+    }
+    if (!Number.isInteger(parsedMinYears) || parsedMinYears < 1 || parsedMinYears > 100) {
+      throw new Error("최소 경력 연수는 1~100 사이 정수로 입력해 주세요.");
+    }
+    return {
+      id,
+      field: "career",
+      operator: "gte",
+      value: { workplace: cleanWorkplace, min_years: parsedMinYears },
       years: null,
     };
   }
@@ -170,19 +241,44 @@ function sanitizeRule(rule) {
   if (rule.field === "research_field") {
     return {
       ...rule,
+      operator: "eq",
       value: String(rule.value ?? "").trim(),
+      years: null,
+    };
+  }
+  if (rule.field === "degree") {
+    return {
+      ...rule,
+      operator: "eq",
+      value: {
+        level: String(rule.value?.level ?? "").trim(),
+        major: String(rule.value?.major ?? "").trim(),
+      },
+      years: null,
+    };
+  }
+  if (rule.field === "career") {
+    return {
+      ...rule,
+      operator: "gte",
+      value: {
+        workplace: String(rule.value?.workplace ?? "").trim(),
+        min_years: Number.parseInt(String(rule.value?.min_years ?? 1), 10),
+      },
       years: null,
     };
   }
   if (rule.field === "top_first_author_count") {
     return {
       ...rule,
+      operator: "gte",
       value: Number.parseInt(String(rule.value ?? 0), 10),
       years: Number.parseInt(String(rule.years ?? 1), 10),
     };
   }
   return {
     ...rule,
+    operator: "gte",
     value: Number.parseInt(String(rule.value ?? 0), 10),
     years: null,
   };
@@ -242,10 +338,44 @@ export function validateCriteriaDraft(draft) {
   }
   for (const r of [...reqRules, ...prefRules]) {
     if (r.field === "research_field") {
-      if (!r.value || r.value.length > 100) {
+      if (!r.value || r.value.length > 100 || r.value.includes("\0")) {
         return {
           ok: false,
           error: "연구 분야 입력란이 비어 있거나 100자를 초과했습니다.",
+          sanitized,
+        };
+      }
+    } else if (r.field === "degree") {
+      const major = r.value?.major ?? "";
+      const level = r.value?.level ?? "";
+      if (
+        !major ||
+        major.length > 100 ||
+        major.includes("\0") ||
+        !level ||
+        level.length > 100 ||
+        level.includes("\0")
+      ) {
+        return {
+          ok: false,
+          error: "학위 조건의 전공과 학위 구분은 각각 1~100자 이내로 입력해 주세요.",
+          sanitized,
+        };
+      }
+    } else if (r.field === "career") {
+      const workplace = r.value?.workplace ?? "";
+      const minYears = r.value?.min_years;
+      if (!workplace || workplace.length > 100 || workplace.includes("\0")) {
+        return {
+          ok: false,
+          error: "경력 조건의 근무처 구분은 1~100자 이내로 입력해 주세요.",
+          sanitized,
+        };
+      }
+      if (!Number.isInteger(minYears) || minYears < 1 || minYears > 100) {
+        return {
+          ok: false,
+          error: "경력 연수는 1~100 사이의 정수로 입력해 주세요.",
           sanitized,
         };
       }
