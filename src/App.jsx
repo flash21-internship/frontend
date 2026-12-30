@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CandidateWorkspace from "./components/CandidateWorkspace.jsx";
+import ChatbotPanel from "./components/ChatbotPanel.jsx";
 import CriteriaCard from "./components/CriteriaCard.jsx";
 import HelpPanel from "./components/HelpPanel.jsx";
 import LoginView from "./components/LoginView.jsx";
@@ -115,12 +116,6 @@ function mapApiMessage(m) {
   };
 }
 
-const SOURCE_META = {
-  db: { label: "DB 공식 데이터", cls: "db" },
-  doc: { label: "업로드 공고문", cls: "doc" },
-  ai: { label: "AI 일반 안내 (참고용)", cls: "ai" },
-};
-
 const QUICK_CONDITIONS = [
   "전자과, 컴공과 교수",
   "컴퓨터공학과 교수",
@@ -154,6 +149,7 @@ export default function App() {
   const [livePageSize, setLivePageSize] = useState(20);
   const [liveCriteriaError, setLiveCriteriaError] = useState("");
   const [pendingRetry, setPendingRetry] = useState(null);
+  const [mobilePane, setMobilePane] = useState("chat"); // 'chat' | 'workspace'
   const [systemStatus, setSystemStatus] = useState({
     live: false,
     backend: false,
@@ -163,6 +159,8 @@ export default function App() {
 
   const fileInputRef = useRef(null);
   const toastTimerRef = useRef(null);
+  const criteriaSectionRef = useRef(null);
+  const workspacePaneRef = useRef(null);
   const livePageSizeRef = useRef(livePageSize);
   livePageSizeRef.current = livePageSize;
   const newChatInFlightRef = useRef(false);
@@ -435,6 +433,7 @@ export default function App() {
     setActiveConvId(cid);
     setViewMode("table");
     setSelectedProfId(null);
+    setShortlistOnly(false);
     setLiveCriteriaError("");
     setPendingRetry(null);
     if (isLiveMode) {
@@ -498,6 +497,7 @@ export default function App() {
       setActiveConvId(next.id);
       setViewMode("table");
       setSelectedProfId(null);
+      setShortlistOnly(false);
       showToast("새 채용 심사를 시작했습니다.");
       return;
     }
@@ -516,6 +516,7 @@ export default function App() {
       setConversations((prev) => [mapped, ...prev.filter((c) => c.isLive)]);
       setActiveConvId(mapped.id);
       setShortlistIds([]);
+      setShortlistOnly(false);
       setViewMode("table");
       setSelectedProfId(null);
       setLiveCriteriaError("");
@@ -1013,6 +1014,16 @@ export default function App() {
     showToast(`1차 기본 후보 (${searchRes.totalCount}명)가 확정되었습니다.`);
   }
 
+  function handleCancelOfflineCriteria(messageId) {
+    updateActiveConv((conv) => ({
+      ...conv,
+      messages: conv.messages.map((m) =>
+        m.id === messageId ? { ...m, criteriaDraft: null } : m
+      ),
+    }));
+    showToast("조건 초안을 취소했습니다. 기존 후보 목록은 유지됩니다.");
+  }
+
   function sendPrompt(rawText) {
     const text = rawText.trim();
     if (!text || isContextLocked || liveBusy) return;
@@ -1072,10 +1083,9 @@ export default function App() {
       const updatedResults = nextResultEntry
         ? [...conv.results, nextResultEntry]
         : conv.results;
-      const nextActiveResultId =
-        nextResultEntry && nextResultEntry.rows.length > 0
-          ? nextResultEntry.id
-          : conv.activeResultId;
+      const nextActiveResultId = nextResultEntry
+        ? nextResultEntry.id
+        : conv.activeResultId;
 
       return {
         ...conv,
@@ -1159,6 +1169,7 @@ export default function App() {
     setActiveConvId(continuedConv.id);
     setViewMode("table");
     setSelectedProfId(null);
+    setShortlistOnly(false);
     showToast("새 화면으로 심사 내용을 이어받았습니다.");
   }
 
@@ -1210,9 +1221,36 @@ export default function App() {
   const activeMandatoryList =
     activeConv.basePool?.criteria?.mandatory?.filter((m) => m.enabled) || [];
   const quickButtons = isLiveMode ? LIVE_M1_QUICK_PROMPTS : QUICK_CONDITIONS;
+  const hasPendingCriteria = isLiveMode
+    ? Boolean(activeConv.liveDraft)
+    : Boolean(pendingCriteriaMsg);
+  const workspaceBadgeCount = isLiveMode
+    ? activeConv.liveResult?.totalCount ?? null
+    : scopeRows.length;
+
+  function handleFocusCriteria() {
+    setMobilePane("workspace");
+    requestAnimationFrame(() => {
+      if (workspacePaneRef.current) {
+        workspacePaneRef.current.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      if (window.innerWidth <= 1080) {
+        criteriaSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+  }
+
+  function handleFocusWorkspace() {
+    setMobilePane("workspace");
+    requestAnimationFrame(() => {
+      if (workspacePaneRef.current) {
+        workspacePaneRef.current.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    });
+  }
 
   return (
-    <div>
+    <div className="app-shell">
       <TopBar
         currentUser={currentUser}
         isLiveMode={isLiveMode}
@@ -1229,7 +1267,10 @@ export default function App() {
         isContextWarn={isContextWarn}
         isContextLocked={isContextLocked}
         onSimulateContextFull={isLiveMode ? null : handleSimulateContextFull}
-        onOpenDocView={() => setViewMode("doc")}
+        onOpenDocView={() => {
+          setViewMode("doc");
+          setMobilePane("workspace");
+        }}
         textScale={textScale}
         onChangeTextScale={handleScaleChange}
         onOpenHelp={() => setHelpOpen(true)}
@@ -1240,7 +1281,7 @@ export default function App() {
         <div className="step-bar">
           <div className={`step-item ${activeStep === 1 ? "active" : "done"}`}>
             <span className="step-num">{activeStep > 1 ? "✓" : "1"}</span>
-            <span>채용 기준 입력</span>
+            <span>채용 기준 대화 입력</span>
           </div>
           <span className="step-arrow" aria-hidden="true">→</span>
           <div
@@ -1259,115 +1300,154 @@ export default function App() {
         </div>
       </nav>
 
-      <main id="main-content" tabIndex={-1} className="portal-main">
-        {activeConv.summaryNote && (
-          <div className="continued-banner">
-            <strong>이전 심사에서 이어받은 화면입니다</strong>
-            <span>{activeConv.summaryNote}</span>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".pdf,.docx,.doc,.hwp,.txt,.md"
+        style={{ display: "none" }}
+        onChange={handleFileChange}
+      />
+
+      <main id="main-content" tabIndex={-1} className="split-main">
+        <div className="mobile-pane-tabs" role="tablist" aria-label="화면 영역 전환">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobilePane === "chat"}
+            className={`mobile-pane-tab ${mobilePane === "chat" ? "active" : ""}`}
+            onClick={() => setMobilePane("chat")}
+          >
+            AI 챗봇 ({activeConv.messages.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobilePane === "workspace"}
+            className={`mobile-pane-tab ${mobilePane === "workspace" ? "active" : ""}`}
+            onClick={() => setMobilePane("workspace")}
+          >
+            조건·후보 결과
+            {hasPendingCriteria ? (
+              <span className="mobile-tab-dot" aria-label="검토할 조건 초안 있음" />
+            ) : workspaceBadgeCount !== null ? (
+              ` (${workspaceBadgeCount})`
+            ) : null}
+          </button>
+        </div>
+
+        <div className="chatbot-split-shell">
+          <div className={`split-chat-col ${mobilePane === "chat" ? "mobile-active" : ""}`}>
+            <ChatbotPanel
+              isLiveMode={isLiveMode}
+              activeConv={activeConv}
+              activeResult={activeResult}
+              scopeCount={scopeRows.length}
+              inputText={inputText}
+              onChangeInputText={setInputText}
+              onSendPrompt={sendPrompt}
+              asOfDate={asOfDate}
+              onChangeAsOfDate={setAsOfDate}
+              quickButtons={quickButtons}
+              isContextLocked={isContextLocked}
+              liveBusy={liveBusy}
+              hasPendingCriteria={hasPendingCriteria}
+              onFocusCriteria={handleFocusCriteria}
+              onFocusWorkspace={handleFocusWorkspace}
+              onLoadMoreMessages={handleLoadMoreMessages}
+              onRequestFileUpload={() => fileInputRef.current?.click()}
+              onUploadSampleDoc={() =>
+                handleDocumentUpload("2026_상반기_AI학부_전임교원_채용공고.pdf")
+              }
+              onRemoveDocument={handleRemoveDocument}
+              isDraggingFile={isDraggingFile}
+              onDragOverFile={(e) => {
+                e.preventDefault();
+                setIsDraggingFile(true);
+              }}
+              onDragLeaveFile={() => setIsDraggingFile(false)}
+              onDropFile={handleDropFile}
+            />
           </div>
-        )}
 
-        {pendingRetry && (
-          <div className="retry-banner" role="alert">
-            <div>
-              <strong>{pendingRetry.label} 중 일시적인 오류가 발생했습니다</strong>
-              <span>{pendingRetry.message}</span>
-            </div>
-            <div style={{ display: "flex", gap: "8px" }}>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setPendingRetry(null)}
-              >
-                닫기
-              </button>
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={liveBusy}
-                onClick={() => pendingRetry.run()}
-              >
-                같은 요청으로 다시 시도
-              </button>
-            </div>
-          </div>
-        )}
-
-        {isContextLocked && (
-          <div className="lock-banner" role="alert">
-            {isLiveMode ? (
-              <>
-                <div>
-                  <strong>현재 심사 대화 입력이 잠겨 있습니다</strong>
-                  <span>
-                    새 심사 대화를 생성해 이어서 검색해 주세요. (16K 대화 요약 자동 복원은 M3
-                    A-08에서 연동됩니다.)
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={liveBusy}
-                  onClick={() => handleNewChat()}
-                >
-                  + 새 심사 시작하기
-                </button>
-              </>
-            ) : (
-              <>
-                <div>
-                  <strong>현재 심사 대화 용량이 가득 찼습니다</strong>
-                  <span>
-                    지금까지 확정한 채용 조건과 후보 목록을 그대로 정리해 새 화면에서 이어서
-                    검색할 수 있습니다.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  onClick={handleContinueInNewChat}
-                >
-                  내용 정리 후 새 화면에서 이어가기
-                </button>
-              </>
-            )}
-          </div>
-        )}
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".pdf,.docx,.doc,.hwp,.txt,.md"
-          style={{ display: "none" }}
-          onChange={handleFileChange}
-        />
-
-        {isLiveMode || !activeConv.basePool ? (
-          <section className="hero-card" aria-label="1단계 채용 기준 입력">
-            <div className="followup-head">
-              <div>
-                <h1 className="hero-title">
-                  1단계 · 채용 조건을 입력{isLiveMode ? "해 주세요" : "하거나 공고문을 올려주세요"}
-                </h1>
-                <p className="hero-desc">
-                  {isLiveMode
-                    ? "질문을 입력하면 백엔드 API에서 채용 조건 초안을 구성합니다. 확정된 조건으로 지원서 목록과 근거 자료를 조회합니다."
-                    : "조건을 직접 입력하거나 공고 파일을 끌어다 놓으면 자동으로 필수·우대 조건을 정리해 드립니다."}
-                </p>
+          <div
+            ref={workspacePaneRef}
+            className={`split-workspace-col ${
+              mobilePane === "workspace" ? "mobile-active" : ""
+            }`}
+          >
+            {activeConv.summaryNote && (
+              <div className="continued-banner">
+                <strong>이전 심사에서 이어받은 화면입니다</strong>
+                <span>{activeConv.summaryNote}</span>
               </div>
-              {isLiveMode && (
-                <label className="criteria-date-row">
-                  <span>기준일(선택):</span>
-                  <input
-                    type="date"
-                    className="criteria-date-input"
-                    value={asOfDate}
+            )}
+
+            {pendingRetry && (
+              <div className="retry-banner" role="alert">
+                <div>
+                  <strong>{pendingRetry.label} 중 일시적인 오류가 발생했습니다</strong>
+                  <span>{pendingRetry.message}</span>
+                </div>
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setPendingRetry(null)}
+                  >
+                    닫기
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
                     disabled={liveBusy}
-                    onChange={(e) => setAsOfDate(e.target.value)}
-                  />
-                </label>
-              )}
-            </div>
+                    onClick={() => pendingRetry.run()}
+                  >
+                    같은 요청으로 다시 시도
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isContextLocked && (
+              <div className="lock-banner" role="alert">
+                {isLiveMode ? (
+                  <>
+                    <div>
+                      <strong>현재 심사 대화 입력이 잠겨 있습니다</strong>
+                      <span>
+                        새 심사 대화를 생성해 이어서 검색해 주세요. (16K 대화 요약 자동 복원은 M3
+                        A-08에서 연동됩니다.)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={liveBusy}
+                      onClick={() => handleNewChat()}
+                    >
+                      + 새 심사 시작하기
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <strong>현재 심사 대화 용량이 가득 찼습니다</strong>
+                      <span>
+                        지금까지 확정한 채용 조건과 후보 목록을 그대로 정리해 새 화면에서 이어서
+                        검색할 수 있습니다.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={handleContinueInNewChat}
+                    >
+                      내용 정리 후 새 화면에서 이어가기
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
 
             {isLiveMode && activeConv.liveConfirmed && (
               <div className="active-cond-strip">
@@ -1399,147 +1479,7 @@ export default function App() {
               </div>
             )}
 
-            <div className={isLiveMode ? "search-box-wrap" : "hero-grid"}>
-              <div className="search-box-wrap">
-                <form
-                  className="search-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    sendPrompt(inputText);
-                  }}
-                >
-                  <input
-                    type="text"
-                    className="search-input"
-                    disabled={isContextLocked || liveBusy}
-                    value={inputText}
-                    onChange={(e) => setInputText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (
-                        e.key === "Enter" &&
-                        !e.nativeEvent.isComposing &&
-                        e.keyCode !== 229
-                      ) {
-                        e.preventDefault();
-                        sendPrompt(inputText);
-                      }
-                    }}
-                    placeholder={
-                      isLiveMode
-                        ? "예: 최근 2년 내 유명학회에 1저자로 논문을 낸 교수"
-                        : "예: 전자과, 컴공과 박사 중 최근 3년 SCIE 2편 이상인 교수 찾아줘"
-                    }
-                  />
-                  <button
-                    type="submit"
-                    className="btn-primary"
-                    disabled={!inputText.trim() || isContextLocked || liveBusy}
-                  >
-                    {liveBusy ? "요청 처리 중..." : "조건으로 검색"}
-                  </button>
-                </form>
-
-                <div className="quick-cond-row">
-                  <span className="quick-cond-label">
-                    {isLiveMode ? "M1 지원 예시:" : "자주 쓰는 조건:"}
-                  </span>
-                  {quickButtons.map((cond) => (
-                    <button
-                      key={cond}
-                      type="button"
-                      className="quick-cond-btn"
-                      disabled={isContextLocked || liveBusy}
-                      onClick={() =>
-                        sendPrompt(isLiveMode ? cond : `${cond} 채용 조건으로 검색해줘`)
-                      }
-                    >
-                      {cond}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {!isLiveMode && (
-                <div
-                  className={`upload-dropzone ${isDraggingFile ? "dragging" : ""}`}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDraggingFile(true);
-                  }}
-                  onDragLeave={() => setIsDraggingFile(false)}
-                  onDrop={handleDropFile}
-                >
-                  <div className="upload-card-title">채용 공고 파일 올리기 (드래그 앤 드롭)</div>
-                  <div className="upload-card-sub">
-                    지원 형식: PDF · DOCX · HWP · TXT (최대 20MB)
-                  </div>
-                  <div className="upload-btn-row">
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      style={{ flex: 1 }}
-                      disabled={isContextLocked}
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      파일 선택
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={isContextLocked}
-                      onClick={() =>
-                        handleDocumentUpload("2026_상반기_AI학부_전임교원_채용공고.pdf")
-                      }
-                    >
-                      샘플 체험
-                    </button>
-                  </div>
-
-                  {activeConv.uploadedDoc && (
-                    <div className="uploaded-file-row">
-                      <span className="uploaded-file-name">
-                        {activeConv.uploadedDoc.fileName} ({activeConv.uploadedDoc.fileSizeLabel})
-                      </span>
-                      <button
-                        type="button"
-                        className="btn-danger-outline"
-                        onClick={handleRemoveDocument}
-                      >
-                        삭제
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </section>
-        ) : (
-          <section className="followup-card" aria-label="현재 후보 안에서 추가 검색">
-            <div className="followup-head">
-              <span className="followup-title">
-                현재 후보 ({scopeRows.length}명) 안에서 조건 더 좁히기 · 추가 질문
-              </span>
-              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={isContextLocked}
-                  onClick={() => sendPrompt("필수 조건 변경하고 싶어")}
-                >
-                  필수 조건 변경하기
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={isContextLocked}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  공고 파일 다시 올리기
-                </button>
-              </div>
-            </div>
-
-            {activeMandatoryList.length > 0 && (
+            {!isLiveMode && activeMandatoryList.length > 0 && (
               <div className="active-cond-strip">
                 <strong style={{ color: "#003675", fontWeight: 700 }}>확정된 필수 조건:</strong>
                 {activeMandatoryList.map((c) => (
@@ -1547,200 +1487,94 @@ export default function App() {
                     {c.label}
                   </span>
                 ))}
-              </div>
-            )}
-
-            <form
-              className="search-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                sendPrompt(inputText);
-              }}
-            >
-              <input
-                type="text"
-                className="search-input"
-                disabled={isContextLocked}
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (
-                    e.key === "Enter" &&
-                    !e.nativeEvent.isComposing &&
-                    e.keyCode !== 229
-                  ) {
-                    e.preventDefault();
-                    sendPrompt(inputText);
-                  }
-                }}
-                placeholder="현재 후보 안에서 추가 조건 입력 (예: 최근 3년 SCIE 4편 이상 / 전자과, 컴공과 / 김민수 교수 논문 상세)"
-              />
-              <button
-                type="submit"
-                className="btn-primary"
-                disabled={!inputText.trim() || isContextLocked}
-              >
-                후보 좁히기
-              </button>
-            </form>
-
-            <div className="quick-cond-row">
-              <span className="quick-cond-label">빠른 추가 검색:</span>
-              <button
-                type="button"
-                className="quick-cond-btn"
-                disabled={isContextLocked}
-                onClick={() => sendPrompt("최근 3년 SCIE 4편 이상으로 좁혀줘")}
-              >
-                최근 3년 SCIE 4편 이상
-              </button>
-              <button
-                type="button"
-                className="quick-cond-btn"
-                disabled={isContextLocked}
-                onClick={() => sendPrompt("전자과, 컴공과만 좁혀줘")}
-              >
-                전자과·컴공과만
-              </button>
-              <button
-                type="button"
-                className="quick-cond-btn"
-                disabled={isContextLocked}
-                onClick={() => sendPrompt("부교수 이상만 좁혀줘")}
-              >
-                부교수 이상만
-              </button>
-              <button
-                type="button"
-                className="quick-cond-btn"
-                disabled={isContextLocked}
-                onClick={() => sendPrompt("김민수 교수 논문 상세 보여줘")}
-              >
-                김민수 교수(동명이인) 상세
-              </button>
-            </div>
-          </section>
-        )}
-
-        {isLiveMode && activeConv.liveDraft && (
-          <CriteriaCard
-            key={`${activeConv.liveDraft.draft_id}-${activeConv.liveDraft.revision}`}
-            criteria={activeConv.liveDraft}
-            hasExistingPool={Boolean(activeConv.liveResult)}
-            busy={liveBusy}
-            errorMessage={liveCriteriaError}
-            onSaveEdit={handleLiveSaveCriteria}
-            onCancel={handleLiveCancelCriteria}
-            onConfirm={handleLiveConfirmAndSearch}
-          />
-        )}
-
-        {!isLiveMode && pendingCriteriaMsg && (
-          <CriteriaCard
-            key={pendingCriteriaMsg.id}
-            criteria={pendingCriteriaMsg.criteriaDraft}
-            hasExistingPool={Boolean(activeConv.basePool)}
-            onConfirm={(confirmed) =>
-              handleConfirmCriteria(pendingCriteriaMsg.id, confirmed)
-            }
-            onOpenDocCompare={activeConv.uploadedDoc ? () => setViewMode("doc") : null}
-          />
-        )}
-
-        <CandidateWorkspace
-          key={activeConv.id}
-          isLiveMode={isLiveMode}
-          liveResult={activeConv.liveResult}
-          liveConfirmed={activeConv.liveConfirmed}
-          livePageNumber={activeConv.livePageIndex + 1}
-          livePageSize={livePageSize}
-          liveHasPrevPage={activeConv.livePageIndex > 0}
-          liveHasNextPage={Boolean(activeConv.liveResult?.nextCursor)}
-          livePagingLoading={liveBusy}
-          onLivePrevPage={handleLivePrevPage}
-          onLiveNextPage={handleLiveNextPage}
-          onLivePageSizeChange={handleLivePageSizeChange}
-          onRunConfirmedSearch={
-            isLiveMode && activeConv.liveConfirmed
-              ? () =>
-                  executeLiveSearchOnly(
-                    activeConv.id,
-                    activeConv.liveConfirmed.criteria_version,
-                    activeConv.liveConfirmed
-                  )
-              : null
-          }
-          activeConv={activeConv}
-          displayedRows={displayedRows}
-          totalInScope={scopeRows.length}
-          viewMode={viewMode}
-          onChangeViewMode={setViewMode}
-          selectedProfId={selectedProfId}
-          onSelectProfId={setSelectedProfId}
-          onSelectResultId={handleSelectResultId}
-          onResetToBasePool={handleResetToBasePool}
-          shortlistIds={shortlistIds}
-          onToggleShortlist={handleToggleShortlist}
-          shortlistOnly={shortlistOnly}
-          onToggleShortlistOnly={() => setShortlistOnly((v) => !v)}
-          sortBy={sortBy}
-          onChangeSortBy={setSortBy}
-        />
-
-        {activeConv.messages.length > 0 && (
-          <section className="qa-section" aria-label="검색 기록 및 안내 로그">
-            <div className="qa-head">
-              <h2 className="qa-title">검색 기록 및 답변 출처 ({activeConv.messages.length}건)</h2>
-              <span style={{ fontSize: "0.78rem", color: "#58616A" }}>
-                모든 답변은 DB 공식 데이터 · 업로드 공고문 · AI 일반 안내로 출처가 구분됩니다.
-              </span>
-            </div>
-            <div className="qa-list">
-              {[...activeConv.messages].reverse().map((msg) => {
-                if (msg.role === "user") {
-                  return (
-                    <div key={msg.id} className="qa-item user">
-                      <div className="qa-item-meta">
-                        <strong style={{ fontSize: "0.82rem", fontWeight: 700, color: "#003675" }}>
-                          담당자 요청
-                        </strong>
-                        <span style={{ fontSize: "0.765rem", color: "#58616A" }}>{msg.time}</span>
-                      </div>
-                      <p className="qa-text">{msg.text}</p>
-                    </div>
-                  );
-                }
-                const src = SOURCE_META[msg.source] || SOURCE_META.ai;
-                return (
-                  <div key={msg.id} className="qa-item">
-                    <div className="qa-item-meta">
-                      <span className={`src-badge ${src.cls}`}>{src.label}</span>
-                      <span style={{ fontSize: "0.765rem", color: "#58616A" }}>{msg.time}</span>
-                    </div>
-                    <p className="qa-text">{msg.text}</p>
-                  </div>
-                );
-              })}
-            </div>
-            {isLiveMode && activeConv.messagesNextCursor && (
-              <div style={{ marginTop: "12px", textAlign: "center" }}>
                 <button
                   type="button"
                   className="btn-secondary"
-                  disabled={liveBusy}
-                  onClick={handleLoadMoreMessages}
+                  style={{ marginLeft: "auto" }}
+                  disabled={isContextLocked}
+                  onClick={() => sendPrompt("필수 조건 변경하고 싶어")}
                 >
-                  {liveBusy ? "불러오는 중..." : "메시지 더 불러오기"}
+                  필수 조건 변경
                 </button>
               </div>
             )}
-          </section>
-        )}
 
-        <footer className="portal-footer-notice">
-          AI는 채용 조건에 맞는 후보 검색과 근거 정리만 돕고, 최종 적격·채용 판단은 담당자가 직접
-          결정합니다.
-        </footer>
+            {isLiveMode && activeConv.liveDraft && (
+              <div ref={criteriaSectionRef}>
+                <CriteriaCard
+                  key={`${activeConv.liveDraft.draft_id}-${activeConv.liveDraft.revision}`}
+                  criteria={activeConv.liveDraft}
+                  hasExistingPool={Boolean(activeConv.liveResult)}
+                  busy={liveBusy}
+                  errorMessage={liveCriteriaError}
+                  onSaveEdit={handleLiveSaveCriteria}
+                  onCancel={handleLiveCancelCriteria}
+                  onConfirm={handleLiveConfirmAndSearch}
+                />
+              </div>
+            )}
+
+            {!isLiveMode && pendingCriteriaMsg && (
+              <div ref={criteriaSectionRef}>
+                <CriteriaCard
+                  key={pendingCriteriaMsg.id}
+                  criteria={pendingCriteriaMsg.criteriaDraft}
+                  hasExistingPool={Boolean(activeConv.basePool)}
+                  onCancel={() => handleCancelOfflineCriteria(pendingCriteriaMsg.id)}
+                  onConfirm={(confirmed) =>
+                    handleConfirmCriteria(pendingCriteriaMsg.id, confirmed)
+                  }
+                  onOpenDocCompare={activeConv.uploadedDoc ? () => setViewMode("doc") : null}
+                />
+              </div>
+            )}
+
+            <CandidateWorkspace
+              key={activeConv.id}
+              isLiveMode={isLiveMode}
+              liveResult={activeConv.liveResult}
+              liveConfirmed={activeConv.liveConfirmed}
+              livePageNumber={activeConv.livePageIndex + 1}
+              livePageSize={livePageSize}
+              liveHasPrevPage={activeConv.livePageIndex > 0}
+              liveHasNextPage={Boolean(activeConv.liveResult?.nextCursor)}
+              livePagingLoading={liveBusy}
+              onLivePrevPage={handleLivePrevPage}
+              onLiveNextPage={handleLiveNextPage}
+              onLivePageSizeChange={handleLivePageSizeChange}
+              onRunConfirmedSearch={
+                isLiveMode && activeConv.liveConfirmed
+                  ? () =>
+                      executeLiveSearchOnly(
+                        activeConv.id,
+                        activeConv.liveConfirmed.criteria_version,
+                        activeConv.liveConfirmed
+                      )
+                  : null
+              }
+              activeConv={activeConv}
+              displayedRows={displayedRows}
+              totalInScope={scopeRows.length}
+              viewMode={viewMode}
+              onChangeViewMode={setViewMode}
+              selectedProfId={selectedProfId}
+              onSelectProfId={setSelectedProfId}
+              onSelectResultId={handleSelectResultId}
+              onResetToBasePool={handleResetToBasePool}
+              shortlistIds={shortlistIds}
+              onToggleShortlist={handleToggleShortlist}
+              shortlistOnly={shortlistOnly}
+              onToggleShortlistOnly={() => setShortlistOnly((v) => !v)}
+              sortBy={sortBy}
+              onChangeSortBy={setSortBy}
+            />
+
+            <footer className="portal-footer-notice">
+              AI는 채용 조건에 맞는 후보 검색과 근거 정리만 돕고, 최종 적격·채용 판단은 담당자가
+              직접 결정합니다.
+            </footer>
+          </div>
+        </div>
       </main>
 
       <HelpPanel open={helpOpen} onClose={() => setHelpOpen(false)} />
