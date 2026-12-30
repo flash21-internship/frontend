@@ -56,7 +56,7 @@ flowchart TD
 - [x] **A-01 인증 세션 실연동** — `/api/auth/me`·`login`·`logout`을 실제 백엔드와 연결해 검증한다. 30분 유휴 만료(`401`) 감지 시 메모리 상태를 정리하고 로그인 화면으로 복귀한다.
 - [x] **A-02 대화·메시지 API 연동** — 좌상단 심사 선택 드롭다운과 `+ 새 심사`를 `/api/conversations` 커서 목록·생성 API에 연결하고, 질의 입력을 `/messages`로 전송해 `Idempotency-Key` 중복 방지와 `409` 안내를 처리한다.
 - [x] **A-03 조건 카드 수정·확정·취소** — `CriteriaCard`의 체크·추가·삭제·확정·취소를 `/criteria` 계열 API와 연결한다. `draft_id`/`revision` 충돌(`409 STALE_VERSION`) 시 최신 초안을 다시 불러오고, 확인 불가 필수 조건(`422`)을 명확히 표시한다.
-- [x] **A-04 첫 검색 결과 표·근거 패널** — `/search`·`/results/{rid}` 응답을 `CandidateWorkspace`에 연결하고 행 식별자를 `application_id`로 전환한다. 서버 커서 페이지네이션, 0건 안내, 근거 논문 상세 패널, 동명이인 구분 표시를 검증한다.
+- [x] **A-04 첫 검색 결과 표·근거 패널** — `/search`·`/results/{rid}` 응답을 `CandidateWorkspace`에 연결하고 행 식별자를 불투명 `application_id`로 전환한다. 서버 커서 페이지네이션, 0건 안내, `unverifiable` 지원서 칩, 근거 자료(`논문`/`프로필`) 상세 패널을 검증한다. (동명이인 배지는 오프라인 시연 모드 `A-00`에서 유지)
 
 ### M2부터 M3까지
 
