@@ -26,6 +26,10 @@ function LiveCriteriaCard({
   const [newField, setNewField] = useState("research_field");
   const [newValue, setNewValue] = useState("");
   const [newYears, setNewYears] = useState("2");
+  const [newMajor, setNewMajor] = useState("");
+  const [newLevel, setNewLevel] = useState("박사");
+  const [newWorkplace, setNewWorkplace] = useState("");
+  const [newMinYears, setNewMinYears] = useState("5");
   const [localError, setLocalError] = useState("");
   const [pendingRebuildConfirm, setPendingRebuildConfirm] = useState(false);
 
@@ -52,6 +56,17 @@ function LiveCriteriaCard({
     let patch;
     if (rule.field === "research_field") {
       patch = { value: rawVal };
+    } else if (rule.field === "degree") {
+      patch = { value: { ...(rule.value || {}), ...rawVal } };
+    } else if (rule.field === "career") {
+      const nextValue = { ...(rule.value || {}), ...rawVal };
+      if (Object.prototype.hasOwnProperty.call(rawVal, "min_years")) {
+        const parsed = Number.parseInt(rawVal.min_years, 10);
+        nextValue.min_years = Number.isNaN(parsed)
+          ? 1
+          : Math.max(1, Math.min(100, parsed));
+      }
+      patch = { value: nextValue };
     } else {
       const parsed = Number.parseInt(rawVal, 10);
       patch = { value: Number.isNaN(parsed) ? 0 : Math.max(0, parsed) };
@@ -130,6 +145,10 @@ function LiveCriteriaCard({
         field: newField,
         value: newValue,
         years: newYears,
+        major: newMajor,
+        level: newLevel,
+        workplace: newWorkplace,
+        minYears: newMinYears,
         existingIds,
       });
       if (targetGroup === "required") {
@@ -147,6 +166,8 @@ function LiveCriteriaCard({
         }));
       }
       setNewValue("");
+      setNewMajor("");
+      setNewWorkplace("");
     } catch (err) {
       setLocalError(err.message);
     }
@@ -198,6 +219,66 @@ function LiveCriteriaCard({
                 disabled={busy}
                 onChange={(e) => handleRuleValueChange(scope, rule, e.target.value)}
               />
+            ) : rule.field === "degree" ? (
+              <>
+                <label className="criteria-inline-field">
+                  <span>전공</span>
+                  <input
+                    type="text"
+                    className="criteria-mini-input"
+                    aria-label={`${rule.id} 전공`}
+                    value={rule.value?.major ?? ""}
+                    disabled={busy}
+                    onChange={(e) =>
+                      handleRuleValueChange(scope, rule, { major: e.target.value })
+                    }
+                  />
+                </label>
+                <label className="criteria-inline-field">
+                  <span>학위</span>
+                  <input
+                    type="text"
+                    className="criteria-num-input"
+                    aria-label={`${rule.id} 학위 구분`}
+                    value={rule.value?.level ?? ""}
+                    disabled={busy}
+                    onChange={(e) =>
+                      handleRuleValueChange(scope, rule, { level: e.target.value })
+                    }
+                  />
+                </label>
+              </>
+            ) : rule.field === "career" ? (
+              <>
+                <label className="criteria-inline-field">
+                  <span>근무처</span>
+                  <input
+                    type="text"
+                    className="criteria-mini-input"
+                    aria-label={`${rule.id} 근무처`}
+                    value={rule.value?.workplace ?? ""}
+                    disabled={busy}
+                    onChange={(e) =>
+                      handleRuleValueChange(scope, rule, { workplace: e.target.value })
+                    }
+                  />
+                </label>
+                <label className="criteria-inline-field">
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    className="criteria-num-input"
+                    aria-label={`${rule.id} 최소 경력 연수`}
+                    value={rule.value?.min_years ?? 1}
+                    disabled={busy}
+                    onChange={(e) =>
+                      handleRuleValueChange(scope, rule, { min_years: e.target.value })
+                    }
+                  />
+                  <span>년 이상</span>
+                </label>
+              </>
             ) : (
               <>
                 {rule.field === "top_first_author_count" && (
@@ -391,32 +472,78 @@ function LiveCriteriaCard({
           ))}
         </select>
 
-        {newField === "top_first_author_count" && (
-          <input
-            type="number"
-            min={1}
-            max={100}
-            className="criteria-num-input"
-            value={newYears}
-            disabled={busy}
-            onChange={(e) => setNewYears(e.target.value)}
-            aria-label="기간(년)"
-            placeholder="년"
-          />
-        )}
+        {newField === "degree" ? (
+          <>
+            <input
+              type="text"
+              value={newMajor}
+              disabled={busy}
+              onChange={(e) => setNewMajor(e.target.value)}
+              aria-label="전공"
+              placeholder="전공 (예: 컴퓨터공학)"
+            />
+            <input
+              type="text"
+              className="criteria-mini-input"
+              value={newLevel}
+              disabled={busy}
+              onChange={(e) => setNewLevel(e.target.value)}
+              aria-label="학위 구분"
+              placeholder="학위 (예: 박사)"
+            />
+          </>
+        ) : newField === "career" ? (
+          <>
+            <input
+              type="text"
+              value={newWorkplace}
+              disabled={busy}
+              onChange={(e) => setNewWorkplace(e.target.value)}
+              aria-label="근무처 구분"
+              placeholder="근무처 구분 (예: 산업체)"
+            />
+            <input
+              type="number"
+              min={1}
+              max={100}
+              className="criteria-num-input"
+              value={newMinYears}
+              disabled={busy}
+              onChange={(e) => setNewMinYears(e.target.value)}
+              aria-label="최소 경력 연수"
+              placeholder="년"
+            />
+          </>
+        ) : (
+          <>
+            {newField === "top_first_author_count" && (
+              <input
+                type="number"
+                min={1}
+                max={100}
+                className="criteria-num-input"
+                value={newYears}
+                disabled={busy}
+                onChange={(e) => setNewYears(e.target.value)}
+                aria-label="기간(년)"
+                placeholder="년"
+              />
+            )}
 
-        <input
-          type={newField === "research_field" ? "text" : "number"}
-          min={newField === "research_field" ? undefined : 0}
-          value={newValue}
-          disabled={busy}
-          onChange={(e) => setNewValue(e.target.value)}
-          placeholder={
-            newField === "research_field"
-              ? "분야명 (예: 인공지능, 로봇)"
-              : "최소 편수 (예: 2)"
-          }
-        />
+            <input
+              type={newField === "research_field" ? "text" : "number"}
+              min={newField === "research_field" ? undefined : 0}
+              value={newValue}
+              disabled={busy}
+              onChange={(e) => setNewValue(e.target.value)}
+              placeholder={
+                newField === "research_field"
+                  ? "분야명 (예: 인공지능, 로봇)"
+                  : "최소 편수 (예: 2)"
+              }
+            />
+          </>
+        )}
 
         <button type="submit" className="btn-secondary" disabled={busy}>
           조건 추가

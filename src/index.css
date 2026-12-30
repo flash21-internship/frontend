@@ -1974,3 +1974,15 @@ button {
   color: var(--ok-text);
   border: 1px solid var(--ok-border);
 }
+
+.evidence-type-badge.degree {
+  background: #f3e8ff;
+  color: #5b21b6;
+  border: 1px solid #d8b4fe;
+}
+
+.evidence-type-badge.career {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border: 1px solid var(--warn-border);
+}
