@@ -59,6 +59,8 @@ const ERROR_MESSAGES = {
   INVALID_AI_RESPONSE: "AI 조건 응답 형식을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.",
   AI_TIMEOUT: "조건 추출 시간이 초과되었습니다. 같은 요청으로 다시 시도해 주세요.",
   SEARCH_TIMEOUT: "검색 시간이 초과되었습니다. 같은 요청으로 다시 시도해 주세요.",
+  SEARCH_UNAVAILABLE:
+    "검색 DB에 연결할 수 없습니다. 잠시 후 같은 요청으로 다시 시도해 주세요.",
   CONVERSATION_UNAVAILABLE:
     "대화 저장소에 연결할 수 없습니다. 잠시 후 같은 요청으로 다시 시도해 주세요.",
   AUTH_UNAVAILABLE: "인증 저장소를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",

@@ -368,6 +368,21 @@ test("M1 API client handles 401 session expiry, 409 STALE_VERSION, 422 UNVERIFIA
       () => runFirstSearch("c1", { criteriaVersion: 1, idempotencyKey: "keep-same-key" }),
       (err) => err.status === 502 && err.retryable === true && err.idempotencyKey === "keep-same-key"
     );
+
+    globalThis.fetch = async () =>
+      makeJsonResponse(
+        { error: { code: "SEARCH_UNAVAILABLE", message: "db down", retryable: true } },
+        { status: 503 }
+      );
+    await assert.rejects(
+      () => runFirstSearch("c1", { criteriaVersion: 1, idempotencyKey: "keep-db-key" }),
+      (err) =>
+        err.status === 503 &&
+        err.code === "SEARCH_UNAVAILABLE" &&
+        err.retryable === true &&
+        err.idempotencyKey === "keep-db-key" &&
+        getApiErrorMessage(err).includes("검색 DB")
+    );
   } finally {
     globalThis.fetch = originalFetch;
     resetAuthStateForTest();
