@@ -33,8 +33,9 @@ jobs:
           echo "$headers" | grep -iq '^x-frame-options: DENY'
           ! echo "$headers" | grep -iq '^server: nginx/'
 
-          # ARTEX 정찰·WAF 우회·경로 탐색·UA 차단 확인
+          # ARTEX 정찰·WAF 우회·경로 탐색·웹쉘·UA 차단 확인
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/.env)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/worksec.php)" = "404"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/openapi.json)" = "404"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/docs)" = "404"
           test "$(curl -s -o /dev/null -w '%{http_code}' 'http://localhost:8000/?limit=-1')" = "400"
@@ -42,12 +43,25 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-P: probe' http://localhost:8000/)" = "403"
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json; charset=ibm037' -d '{}' http://localhost:8000/)" = "415"
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json; charset="utf-8"' -d '{}' http://localhost:8000/)" = "415"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json; charset=latin1' -d '{}' http://localhost:8000/)" = "415"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json; foo=bar' -d '{}' http://localhost:8000/)" = "415"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json; charset=utf-8' http://localhost:8000/)" = "200"
 
-          # 프레임워크 UA 차단 (Retry-After: 3600 포함) 및 ArtexeAtlasBot 오탐 방지 확인
+          # 웹쉘(/w[0-9a-f]{8}.aspx) 및 프레임워크 UA 차단 (Retry-After: 3600) + 오탐 방지 확인
+          ws_headers="$(curl -sI http://localhost:8000/wdeadbeef.aspx)"
+          echo "$ws_headers" | head -n 1 | grep -q '403'
+          echo "$ws_headers" | grep -iq '^retry-after: 3600'
           ua_headers="$(curl -sI -A 'artex/1.0' http://localhost:8000/)"
           echo "$ua_headers" | head -n 1 | grep -q '403'
           echo "$ua_headers" | grep -iq '^retry-after: 3600'
+          leet_headers="$(curl -sI -A '4.R.T.3.X/1.0' http://localhost:8000/)"
+          echo "$leet_headers" | head -n 1 | grep -q '403'
+          echo "$leet_headers" | grep -iq '^retry-after: 3600'
           test "$(curl -s -o /dev/null -w '%{http_code}' -A 'ArtexeAtlasBot/1.0' http://localhost:8000/)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -A 'SmartExchange/1.0' http://localhost:8000/)" = "200"
+
+          # artex_log_hunter.py Combined 로그 타임스탬프 호환성 확인
+          docker logs app | grep -Eq '\[[0-9]{2}/[A-Za-z]{3}/[0-9]{4}:[0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}\]'
 
   publish:
     if: github.event_name == 'push'

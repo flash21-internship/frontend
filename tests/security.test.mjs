@@ -25,6 +25,7 @@ test("nginx.conf implements ARTEX Defense Playbook edge protections with valid P
   assert.match(nginx, /server_tokens\s+off;/, "must suppress Nginx version banner");
   assert.match(nginx, /http2_max_concurrent_streams\s+16;/, "must cap HTTP/2 concurrent streams");
   assert.match(nginx, /log_format\s+artex_combined/, "must define structured access log format");
+  assert.match(nginx, /\[\$time_local\]/, "access log must use $time_local for artex_log_hunter.py Combined format compatibility");
   assert.match(nginx, /x_p="\$http_x_p"/, "access log must capture X-P header");
   assert.match(nginx, /proxy_hide_header\s+X-Powered-By;/, "must strip upstream X-Powered-By");
   assert.match(nginx, /proxy_hide_header\s+Server;/, "must strip upstream Server header");
@@ -44,24 +45,39 @@ test("nginx.conf implements ARTEX Defense Playbook edge protections with valid P
   // Negative pagination query guard
   assert.match(nginx, /\(limit\|offset\|days\)=-/i, "must reject negative limit/offset/days queries");
 
-  // Charset & quoted charset WAF evasion guard
-  assert.match(nginx, /ibm037/i, "must block WAF-evasion non-UTF-8 charsets");
-  assert.match(nginx, /charset\\s\*=\\s\*\\"/, "must block quoted charset WAF evasion");
+  // Strict Content-Type charset allowlist & unexpected/duplicate parameter rejection
+  assert.match(
+    nginx,
+    /charset\\s\*=\\s\*\(\?!\(utf-\?8\|us-ascii\|ascii\)/,
+    "must enforce strict UTF-8/ASCII charset allowlist"
+  );
+  assert.match(
+    nginx,
+    /;\\s\*\(\?!\(charset\|boundary\|version\)\\s\*=\)/,
+    "must reject unexpected Content-Type parameters (content_type_extra_param)"
+  );
 
-  // ARTEX markers, NemesIIS X-P header, and framework UA guard with benign suppression
+  // ARTEX markers, webshell markers, NemesIIS X-P header, and token-bounded leet-folded UA guard
   assert.match(nginx, /\$http_x_p\s*!=\s*""/, "must block NemesIIS X-P header");
   assert.match(nginx, /artex_test_/, "must block ARTEX string markers");
   assert.match(nginx, /inject_memshell\\\.aspx/, "must block inject_memshell.aspx marker");
-  assert.match(nginx, /cyberstrikeai/, "must block known offensive framework UAs");
+  assert.match(nginx, /\/w\[0-9a-f\]\{8\}\\\.aspx/, "must block /w[0-9a-f]{8}.aspx webshell marker");
+  assert.match(nginx, /\[a4\]\\\.\?r\\\.\?t\\\.\?\[e3\]\\\.\?x/, "must block leet/dot-obfuscated ARTEX UAs with token boundary");
+  assert.match(nginx, /cyb\[e3\]rstr\[i1\]k\[e3\]\[a4\]\[i1\]/, "must block leet-folded CyberStrikeAI UAs");
   assert.match(nginx, /artexeatlasbot/i, "must suppress benign ArtexeAtlasBot UA");
   assert.match(nginx, /artexNullAction9191/, "must trap ARTEX decoy probe paths");
   assert.match(nginx, /config\\\.json/, "must trap /config.json secret probe");
 
-  // Public API docs, source maps, metrics & debug blocking
-  assert.match(nginx, /\\\.map\$/, "must block public .map source maps");
+  // Public API docs, source maps, non-SPA probe extensions, metrics & debug blocking
+  assert.match(nginx, /\\\.\(map\|php\|asp\|aspx\|jsp\|cgi\|sql\|bak/, "must block .map and non-SPA scanner probe extensions with 404");
   assert.match(nginx, /openapi\\\.json/, "must block public OpenAPI discovery at edge");
   assert.match(nginx, /api\/docs/, "must block FastAPI /api/docs at public edge");
   assert.match(nginx, /metrics/, "must block /metrics discovery at public edge");
+
+  // SSE /events proxy hygiene & Cache-Control deduplication
+  assert.match(nginx, /location\s+~\s+\^\/\(api\/\)\?events\(\/\|\$\)/, "must protect both /events and /api/events");
+  assert.match(nginx, /proxy_http_version\s+1\.1;/, "SSE proxy must use HTTP/1.1");
+  assert.match(nginx, /proxy_hide_header\s+Cache-Control;/, "must deduplicate upstream Cache-Control on no-store routes");
 
   // Deterministic JSON errors & Retry-After >= 120s on both 403 and 429
   assert.match(nginx, /location\s+@artex_bad_request/, "must return deterministic JSON for 400");
@@ -74,6 +90,7 @@ test("nginx.conf implements ARTEX Defense Playbook edge protections with valid P
 
   const cspMatch = nginx.match(/Content-Security-Policy\s+"([^"]+)"/);
   assert.ok(cspMatch, "must define production Content-Security-Policy");
+  assert.match(cspMatch[1], /object-src\s+'none'/, "CSP must disallow object-src");
   const scriptSrcMatch = cspMatch[1].match(/script-src\s+([^;]+)/);
   assert.ok(scriptSrcMatch, "CSP must include script-src");
   assert.doesNotMatch(scriptSrcMatch[1], /unsafe-inline/, "CSP script-src must omit unsafe-inline");
