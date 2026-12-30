@@ -1955,6 +1955,12 @@ button {
   font-weight: 700;
 }
 
+.live-mode-note.db {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok-text);
+}
+
 .evidence-type-badge {
   padding: 2px 7px;
   border-radius: 4px;

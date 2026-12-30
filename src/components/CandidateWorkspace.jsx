@@ -95,9 +95,11 @@ function LiveCandidateWorkspace({
               {liveResult.candidateVersion})
             </h2>
             <span className="roster-count">전체 {liveResult.totalCount}건</span>
-            {liveResult.source === "mock" && (
+            {liveResult.source === "database" ? (
+              <span className="live-mode-note db">DB 공식 데이터</span>
+            ) : liveResult.source === "mock" ? (
               <span className="live-mode-note">모의 검색 응답 (M1 계약 검증용)</span>
-            )}
+            ) : null}
           </div>
           <div className="roster-summary">
             현재 페이지 {rows.length}건 표시 · 관심 표시 {shortlistIds.length}건
@@ -324,7 +326,11 @@ function LiveCandidateWorkspace({
               </h2>
               <p className="dossier-sub">
                 연구 분야: {inspectedRow.research_field || "미기재"} · 결과 출처:{" "}
-                {liveResult.source}
+                {liveResult.source === "database"
+                  ? "DB 공식 데이터"
+                  : liveResult.source === "mock"
+                  ? "모의 검색"
+                  : liveResult.source}
               </p>
             </div>
 
