@@ -584,9 +584,9 @@ export default function App() {
           id: res.assistant_message_id,
           role: "assistant",
           source: "ai",
-          text: res.draft
+          text: res.assistant_content || (res.draft
             ? "요청하신 내용에서 채용 조건 초안을 추출했습니다. 2단계 조건 카드에서 확인·수정한 뒤 확정해 주세요."
-            : "메시지가 저장되었습니다.",
+            : "메시지가 저장되었습니다."),
           time: formatIsoTime(res.created_at),
         });
       }
