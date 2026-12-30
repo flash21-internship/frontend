@@ -8,22 +8,26 @@
  */
 
 export const LIVE_M1_QUICK_PROMPTS = [
-  "최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 낸 교수",
-  "인공지능 또는 로봇 분야에서 최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 낸 교수",
+  "최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 게재한 지원자",
+  "최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 2편 이상 게재한 지원자",
+  "로봇 분야에서 최근 3년 내 SCIE 등재 학술지에 1저자로 논문을 게재한 지원자",
+  "데이터베이스 분야에서 최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 게재한 지원자",
+  "컴퓨터공학 박사이면서 최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 게재한 지원자",
   "컴퓨터공학 박사학위 소지자",
   "산업체 경력이 5년 이상인 지원자",
-  "컴퓨터공학 박사이면서 최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 낸 지원자",
-  "로봇 분야에서 최근 3년 내 SCIE 등재 학술지에 1저자로 논문을 낸 지원자",
-  "로봇 분야 또는 SCI 논문이 있는 지원자",
-  "SCI 논문 3편 이상 교수",
 ];
+
+export function isFirstAuthorCount(field) {
+  return field === "scie_first_author_count" || field === "top_first_author_count";
+}
 
 export const RULE_FIELD_OPTIONS = [
   { value: "research_field", label: "연구 분야" },
   { value: "scie_first_author_count", label: "SCIE 등재 학술지 1저자 논문 수" },
+  { value: "top_first_author_count", label: "유명학회 1저자 논문 수" },
   { value: "degree", label: "학위" },
   { value: "career", label: "경력" },
-  { value: "sci_paper_count", label: "SCI 논문 수 (기준 미정)" },
+  { value: "sci_paper_count", label: "SCI 논문 수" },
 ];
 
 const EVIDENCE_TYPE_LABELS = {
@@ -42,8 +46,9 @@ export function formatRuleLabel(rule) {
   if (rule.field === "research_field") {
     return `연구 분야: ${rule.value}`;
   }
-  if (rule.field === "scie_first_author_count") {
-    return `최근 ${rule.years}년 내 SCIE 등재 학술지 1저자 논문 ${rule.value}편 이상`;
+  if (isFirstAuthorCount(rule.field)) {
+    const target = rule.field === "scie_first_author_count" ? "SCIE 등재 학술지" : "유명학회";
+    return `최근 ${rule.years}년 내 ${target} 1저자 논문 ${rule.value}편 이상`;
   }
   if (rule.field === "degree") {
     const major = String(rule.value?.major ?? "").trim();
@@ -177,14 +182,14 @@ export function createStructuredRule({
     throw new Error("논문 편수는 0 이상의 정수로 입력해 주세요.");
   }
 
-  if (field === "scie_first_author_count") {
+  if (isFirstAuthorCount(field)) {
     const parsedYears = Number.parseInt(String(years ?? ""), 10);
     if (!Number.isInteger(parsedYears) || parsedYears < 1 || parsedYears > 100) {
       throw new Error("기간(년)은 1~100 사이 정수로 입력해 주세요.");
     }
     return {
       id,
-      field: "scie_first_author_count",
+      field,
       operator: "gte",
       value: parsedCount,
       years: parsedYears,
@@ -269,7 +274,7 @@ function sanitizeRule(rule) {
       years: null,
     };
   }
-  if (rule.field === "scie_first_author_count") {
+  if (isFirstAuthorCount(rule.field)) {
     return {
       ...rule,
       operator: "gte",
@@ -387,7 +392,7 @@ export function validateCriteriaDraft(draft) {
         sanitized,
       };
     } else if (
-      r.field === "scie_first_author_count" &&
+      isFirstAuthorCount(r.field) &&
       (!Number.isInteger(r.years) || r.years < 1 || r.years > 100)
     ) {
       return {

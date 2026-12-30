@@ -8,6 +8,7 @@ import {
   collectRuleMap,
   createStructuredRule,
   formatRuleLabel,
+  isFirstAuthorCount,
   removeRuleFromGroup,
   updateRuleInGroup,
   validateCriteriaDraft,
@@ -280,7 +281,7 @@ function LiveCriteriaCard({
               </>
             ) : (
               <>
-                {rule.field === "scie_first_author_count" && (
+                {isFirstAuthorCount(rule.field) && (
                   <label className="criteria-inline-field">
                     <span>최근</span>
                     <input
@@ -515,7 +516,7 @@ function LiveCriteriaCard({
           </>
         ) : (
           <>
-            {newField === "scie_first_author_count" && (
+            {isFirstAuthorCount(newField) && (
               <input
                 type="number"
                 min={1}
