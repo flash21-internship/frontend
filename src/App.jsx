@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import CandidateWorkspace from "./components/CandidateWorkspace.jsx";
 import CriteriaCard from "./components/CriteriaCard.jsx";
 import HelpPanel from "./components/HelpPanel.jsx";
+import LoginView from "./components/LoginView.jsx";
 import TopBar from "./components/TopBar.jsx";
 import {
   CONTEXT_LOCK_RATIO,
@@ -10,13 +11,16 @@ import {
   MOCK_PROFESSORS,
 } from "./data/mockData.js";
 import {
+  fetchCurrentUser,
   fetchSystemStatus,
+  logoutUser,
   runMockCriteriaSearch,
   simulateChatReply,
   simulateDocumentUpload,
 } from "./services/api.js";
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+const ALLOWED_EXTENSIONS = [".pdf", ".docx", ".doc", ".hwp", ".txt", ".md"];
 const TEXT_SCALE_MAP = {
   normal: 1,
   large: 1.12,
@@ -34,6 +38,11 @@ function formatFileSize(bytes) {
   if (!bytes) return "1.2 MB";
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isAllowedFile(fileName) {
+  const lower = (fileName || "").toLowerCase();
+  return ALLOWED_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
 function createEmptyConversation(title = "2026 상반기 전임교원 채용", extras = {}) {
@@ -67,6 +76,9 @@ const QUICK_CONDITIONS = [
 ];
 
 export default function App() {
+  const [authStatus, setAuthStatus] = useState("checking"); // 'checking' | 'authenticated' | 'unauthenticated' | 'offline'
+  const [currentUser, setCurrentUser] = useState(null);
+
   const [conversations, setConversations] = useState(() => [createEmptyConversation()]);
   const [activeConvId, setActiveConvId] = useState(null);
   const [viewMode, setViewMode] = useState("table");
@@ -107,8 +119,22 @@ export default function App() {
   }, [textScale]);
 
   useEffect(() => {
-    fetchSystemStatus().then(setSystemStatus);
+    let active = true;
+    Promise.all([fetchCurrentUser(), fetchSystemStatus()]).then(
+      ([authRes, sysRes]) => {
+        if (!active) return;
+        setSystemStatus(sysRes);
+        if (authRes.status === "authenticated") {
+          setCurrentUser(authRes.user);
+          setAuthStatus("authenticated");
+        } else {
+          setCurrentUser(null);
+          setAuthStatus(authRes.status);
+        }
+      }
+    );
     return () => {
+      active = false;
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
@@ -166,6 +192,39 @@ export default function App() {
     );
   }
 
+  async function handleLogout() {
+    if (currentUser && !currentUser.isDemo) {
+      await logoutUser();
+    }
+    // 로그아웃 시 메모리의 심사 대화·관심 후보 상태를 즉시 초기화해 잔존 데이터 노출 방지
+    setCurrentUser(null);
+    setAuthStatus(systemStatus.live ? "unauthenticated" : "offline");
+    setConversations([createEmptyConversation()]);
+    setActiveConvId(null);
+    setSelectedProfId(null);
+    setShortlistIds([]);
+    setShortlistOnly(false);
+    setViewMode("table");
+    setInputText("");
+    showToast("안전하게 로그아웃되었습니다.");
+  }
+
+  function handleLoginSuccess(user) {
+    setCurrentUser(user);
+    setAuthStatus("authenticated");
+    showToast(`${user.display_name}님, 환영합니다.`);
+  }
+
+  function handleDemoLogin() {
+    setCurrentUser({
+      user_id: "demo-officer",
+      display_name: "김담당 주무관",
+      isDemo: true,
+    });
+    setAuthStatus("offline");
+    showToast("시연용 샘플 담당자로 접속했습니다.");
+  }
+
   function handleToggleShortlist(profId) {
     const target = MOCK_PROFESSORS.find((p) => p.id === profId);
     setShortlistIds((prev) => {
@@ -190,6 +249,10 @@ export default function App() {
 
   function handleDocumentUpload(fileName, fileBytes = null) {
     if (isContextLocked) return;
+    if (!isAllowedFile(fileName)) {
+      showToast("PDF, DOCX, DOC, HWP, TXT, MD 파일만 올릴 수 있습니다.");
+      return;
+    }
     if (fileBytes && fileBytes > MAX_UPLOAD_BYTES) {
       showToast("20MB 이하 파일만 올릴 수 있습니다.");
       return;
@@ -442,12 +505,58 @@ export default function App() {
     showToast("새 화면으로 심사 내용을 이어받았습니다.");
   }
 
+  function handleScaleChange(scale) {
+    setTextScale(scale);
+    showToast(
+      scale === "normal"
+        ? "글자 크기를 보통으로 맞췄습니다."
+        : scale === "large"
+          ? "글자 크기를 크게 조절했습니다."
+          : "글자 크기를 아주 크게 조절했습니다."
+    );
+  }
+
+  if (authStatus === "checking") {
+    return (
+      <div className="login-page">
+        <main className="login-main">
+          <div className="login-card" style={{ textAlign: "center" }}>
+            <p style={{ margin: 0, color: "#464C53" }}>로그인 상태를 확인하고 있습니다...</p>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <>
+        <LoginView
+          authStatus={authStatus}
+          textScale={textScale}
+          onChangeTextScale={handleScaleChange}
+          onOpenHelp={() => setHelpOpen(true)}
+          onLoginSuccess={handleLoginSuccess}
+          onDemoLogin={handleDemoLogin}
+        />
+        <HelpPanel open={helpOpen} onClose={() => setHelpOpen(false)} />
+        {toastMsg && (
+          <div className="toast-pill" role="status" aria-live="polite">
+            {toastMsg}
+          </div>
+        )}
+      </>
+    );
+  }
+
   const activeMandatoryList =
     activeConv.basePool?.criteria?.mandatory?.filter((m) => m.enabled) || [];
 
   return (
     <div>
       <TopBar
+        currentUser={currentUser}
+        onLogout={handleLogout}
         conversations={conversations}
         activeConv={activeConv}
         onSelectConv={(id) => {
@@ -462,21 +571,11 @@ export default function App() {
         onSimulateContextFull={handleSimulateContextFull}
         onOpenDocView={() => setViewMode("doc")}
         textScale={textScale}
-        onChangeTextScale={(scale) => {
-          setTextScale(scale);
-          showToast(
-            scale === "normal"
-              ? "글자 크기를 보통으로 맞췄습니다."
-              : scale === "large"
-                ? "글자 크기를 크게 조절했습니다."
-                : "글자 크기를 아주 크게 조절했습니다."
-          );
-        }}
+        onChangeTextScale={handleScaleChange}
         onOpenHelp={() => setHelpOpen(true)}
         systemStatus={systemStatus}
       />
 
-      {/* 3단계 업무 진행 표시줄 */}
       <nav className="step-bar-wrap" aria-label="심사 진행 단계">
         <div className="step-bar">
           <div className={`step-item ${activeStep === 1 ? "active" : "done"}`}>
@@ -597,7 +696,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* KRDS 파일 업로드 드래그 앤 드롭 영역 */}
               <div
                 className={`upload-dropzone ${isDraggingFile ? "dragging" : ""}`}
                 onDragOver={(e) => {

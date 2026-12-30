@@ -8,6 +8,8 @@ const SCALE_OPTIONS = [
 ];
 
 export default function TopBar({
+  currentUser,
+  onLogout,
   conversations,
   activeConv,
   onSelectConv,
@@ -46,12 +48,10 @@ export default function TopBar({
 
   return (
     <header className="gov-header" ref={navRef}>
-      {/* KRDS 스킵 네비게이션 */}
       <a href="#main-content" className="skip-link">
         본문 바로가기
       </a>
 
-      {/* KRDS 공식 마스트헤드: 서비스 식별 + 글자 크기 조절 + 도움말 패널 */}
       <div className="krds-masthead">
         <div className="krds-masthead-inner">
           <div className="masthead-left">
@@ -212,6 +212,18 @@ export default function TopBar({
           <button type="button" className="btn-secondary" onClick={onNewChat}>
             + 새 심사
           </button>
+
+          {currentUser && (
+            <div className="user-session-group">
+              <span className="user-name-badge">
+                {currentUser.display_name}
+                {currentUser.isDemo ? " (시연)" : ""}
+              </span>
+              <button type="button" className="btn-secondary" onClick={onLogout}>
+                로그아웃
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </header>

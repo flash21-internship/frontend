@@ -1625,6 +1625,153 @@ button {
   z-index: 100;
 }
 
+/* =========================================================
+   KRDS Login Screen & TopBar User Session
+   ========================================================= */
+.user-session-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+
+.user-name-badge {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--krds-navy);
+  white-space: nowrap;
+}
+
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-page);
+}
+
+.login-main {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 20px;
+  outline: none;
+}
+
+.login-card {
+  width: min(460px, 100%);
+  background: var(--bg-card);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+  padding: 30px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.login-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.login-title {
+  margin: 0;
+  font-size: 1.18rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--krds-navy);
+}
+
+.login-sub {
+  margin: 2px 0 0;
+  font-size: 0.82rem;
+  color: var(--ink-3);
+}
+
+.login-alert {
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-text);
+  font-size: 0.85rem;
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.login-label {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.login-input {
+  padding: 11px 13px;
+  border-radius: var(--r-sm);
+  border: 1.5px solid var(--line-strong);
+  background: var(--bg-card);
+  font-size: 0.94rem;
+}
+
+.login-input:focus {
+  border-color: var(--krds-primary);
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(37, 110, 244, 0.16);
+}
+
+.login-submit-btn {
+  width: 100%;
+  padding: 12px 16px;
+  margin-top: 4px;
+}
+
+.login-notice {
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  font-size: 0.78rem;
+  color: var(--ink-2);
+}
+
+.login-notice strong {
+  display: block;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+
+.login-notice p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.login-demo-box {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.login-demo-label {
+  font-size: 0.78rem;
+  color: var(--ink-3);
+  text-align: center;
+}
+
 @media (max-width: 960px) {
   .hero-grid {
     grid-template-columns: minmax(0, 1fr);
