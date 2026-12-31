@@ -210,8 +210,9 @@ export function applyLiveSearchResult(
             }
           : item
       );
-    } else {
-      // Prepend newest result so order matches GET /results (newest first)
+    } else if (isNewSearch || existingHistory.length === 0) {
+      // Only prepend genuinely new search results (or initial M1 fallback when history is empty).
+      // Older hydrated active results outside history page 1 must not be prepended ahead of newest items.
       nextHistory = [entry, ...existingHistory];
     }
   }
@@ -300,22 +301,45 @@ export function extractPartialExtractionWarning(draft, assistantContent) {
   };
 }
 
+const DRAFT_CREATED_MARKERS = [
+  PARTIAL_OMISSION_MARKER,
+  "검색 조건을 확인해 주세요",
+  "채용 조건 초안을 추출했습니다",
+];
+
 /**
  * Restore partial-extraction warning on reload/conversation switch from server messages
  * without writing any prompt or applicant data to Web Storage.
- * Only inspects the latest assistant message to avoid falsely attributing an older canceled draft's notice.
+ * Scans backward to the most recent draft-creating assistant message (skipping intervening
+ * general-chat replies that did not create a new draft), and stops there so an older
+ * canceled draft's notice is never falsely resurrected.
  */
 export function restorePartialExtractionWarning(draft, messages, existingWarning = null) {
   if (!draft || !draft.draft_id) return null;
   const draftId = String(draft.draft_id);
+  if (typeof draft.omitted_notice === "string" && draft.omitted_notice.trim()) {
+    return { draftId, notice: draft.omitted_notice.trim() };
+  }
   if (existingWarning && existingWarning.draftId === draftId) {
     return existingWarning;
   }
   if (!Array.isArray(messages) || messages.length === 0) return null;
+
+  if (draft.assistant_message_id) {
+    const matched = messages.find(
+      (msg) => msg && String(msg.id ?? msg.message_id) === String(draft.assistant_message_id)
+    );
+    if (matched) {
+      return extractPartialExtractionWarning(draft, matched.text ?? matched.content ?? "");
+    }
+  }
+
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i];
-    if (msg && msg.role === "assistant") {
-      return extractPartialExtractionWarning(draft, msg.text ?? msg.content ?? "");
+    if (!msg || msg.role !== "assistant") continue;
+    const text = String(msg.text ?? msg.content ?? "");
+    if (DRAFT_CREATED_MARKERS.some((marker) => text.includes(marker))) {
+      return extractPartialExtractionWarning(draft, text);
     }
   }
   return null;

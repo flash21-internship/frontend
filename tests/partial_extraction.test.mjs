@@ -42,7 +42,7 @@ const HANDOFF_PARTIAL_RESPONSE = {
   },
 };
 
-test("Partial extraction fixture blocks first click, keeps confirm/search at 0 on review/cancel, and runs once on explicit proceed", async () => {
+test("Partial extraction fixture blocks first click, keeps spied confirm/search at 0 on review/cancel, and runs once on explicit proceed", async () => {
   const warning = extractPartialExtractionWarning(
     HANDOFF_PARTIAL_RESPONSE.draft,
     HANDOFF_PARTIAL_RESPONSE.assistant_content
@@ -51,27 +51,62 @@ test("Partial extraction fixture blocks first click, keeps confirm/search at 0 o
   assert.equal(warning.draftId, M2_OPENAPI_IDS.DRAFT_ID);
   assert.match(warning.notice, /조건은 넣지 못했습니다/);
 
-  const approvalKey = `${HANDOFF_PARTIAL_RESPONSE.draft.draft_id}:1:initial`;
+  const cid = M2_OPENAPI_IDS.CONVERSATION_ID;
+  const mock = createM2MockClient();
+  const confirmCalls = [];
+  const searchCalls = [];
 
-  // 1) First click triggers reconfirm gate -> 0 API calls
-  let confirmCalls = 0;
-  let searchCalls = 0;
-  const gate1 = evaluateLiveConfirmGate({
-    hasRequiredUnverifiable: false,
-    hasPartialWarning: Boolean(warning),
-    hasExistingPool: false,
-    scopeType: "initial",
+  // Real spies wrapping mock.confirmCriteria and mock.runSearch
+  const spiedClient = {
+    async confirmCriteria(targetCid, args) {
+      confirmCalls.push({ cid: targetCid, ...args });
+      return mock.confirmCriteria(targetCid, args);
+    },
+    async runSearch(targetCid, args) {
+      searchCalls.push({ cid: targetCid, ...args });
+      return mock.runSearch(targetCid, args);
+    },
+  };
+
+  async function tryConfirmAndSearch({ approvedPartialKey, scope }) {
+    const approvalKey = `${HANDOFF_PARTIAL_RESPONSE.draft.draft_id}:1:${scope.type}`;
+    const gate = evaluateLiveConfirmGate({
+      hasRequiredUnverifiable: false,
+      hasPartialWarning: Boolean(warning),
+      hasExistingPool: false,
+      scopeType: scope.type,
+      approvedPartialKey,
+      currentApprovalKey: approvalKey,
+      confirmedRebuild: false,
+    });
+    if (gate !== "proceed") return { gate, confirmed: null, searched: null };
+    const confirmed = await spiedClient.confirmCriteria(cid, {
+      draftId: HANDOFF_PARTIAL_RESPONSE.draft.draft_id,
+      revision: 1,
+      scope,
+      idempotencyKey: "partial-confirm-1",
+    });
+    const searched = await spiedClient.runSearch(cid, {
+      criteriaVersion: confirmed.criteria_version,
+      scope: confirmed.scope,
+      limit: 20,
+      idempotencyKey: "partial-search-1",
+    });
+    return { gate, confirmed, searched };
+  }
+
+  // 1) First click triggers reconfirm gate -> spied confirm/search observe 0 calls
+  const firstAttempt = await tryConfirmAndSearch({
     approvedPartialKey: null,
-    currentApprovalKey: approvalKey,
-    confirmedRebuild: false,
+    scope: { type: "initial" },
   });
-  assert.equal(gate1, "need_partial_reconfirm");
-  assert.equal(confirmCalls, 0);
-  assert.equal(searchCalls, 0);
+  assert.equal(firstAttempt.gate, "need_partial_reconfirm");
+  assert.equal(confirmCalls.length, 0);
+  assert.equal(searchCalls.length, 0);
 
-  // 2) Cancel draft clears warning so another draft never inherits it
+  // 2) Cancel draft clears warning so another draft never inherits it; still 0 calls
   const convWithDraft = {
-    id: M2_OPENAPI_IDS.CONVERSATION_ID,
+    id: cid,
     liveDraft: HANDOFF_PARTIAL_RESPONSE.draft,
     partialDraftWarning: warning,
   };
@@ -80,41 +115,20 @@ test("Partial extraction fixture blocks first click, keeps confirm/search at 0 o
   assert.equal(canceled.liveDraft, null);
   assert.equal(canceled.partialDraftWarning, null);
   assert.equal(getActivePartialWarning(canceled), null);
-  assert.equal(confirmCalls, 0);
-  assert.equal(searchCalls, 0);
+  assert.equal(confirmCalls.length, 0);
+  assert.equal(searchCalls.length, 0);
 
-  // 3) Explicit proceed calls /criteria/confirm and /search exactly once with selected scope
-  const cid = M2_OPENAPI_IDS.CONVERSATION_ID;
-  const mock = createM2MockClient();
-  const gate2 = evaluateLiveConfirmGate({
-    hasRequiredUnverifiable: false,
-    hasPartialWarning: Boolean(warning),
-    hasExistingPool: false,
-    scopeType: "initial",
-    approvedPartialKey: approvalKey,
-    currentApprovalKey: approvalKey,
-    confirmedRebuild: false,
-  });
-  assert.equal(gate2, "proceed");
-
-  const confirmed = await mock.confirmCriteria(cid, {
-    draftId: HANDOFF_PARTIAL_RESPONSE.draft.draft_id,
-    revision: 1,
+  // 3) Explicit proceed calls spied /criteria/confirm and /search exactly once with selected scope
+  const secondAttempt = await tryConfirmAndSearch({
+    approvedPartialKey: `${HANDOFF_PARTIAL_RESPONSE.draft.draft_id}:1:initial`,
     scope: { type: "initial" },
-    idempotencyKey: "partial-confirm-1",
   });
-  confirmCalls += 1;
-  const searched = await mock.runSearch(cid, {
-    criteriaVersion: confirmed.criteria_version,
-    scope: confirmed.scope,
-    limit: 20,
-    idempotencyKey: "partial-search-1",
-  });
-  searchCalls += 1;
-
-  assert.equal(confirmCalls, 1);
-  assert.equal(searchCalls, 1);
-  assert.equal(searched.scope.type, "initial");
+  assert.equal(secondAttempt.gate, "proceed");
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(searchCalls.length, 1);
+  assert.deepEqual(confirmCalls[0].scope, { type: "initial" });
+  assert.deepEqual(searchCalls[0].scope, { type: "initial" });
+  assert.equal(secondAttempt.searched.scope.type, "initial");
 });
 
 test("Partial consent never bypasses required unverifiable block or base-pool rebuild confirm, and invalidates on revision/scope change", () => {
@@ -264,7 +278,21 @@ test("Normal clean draft shows no warning; no-draft response in R2 preserves R2 
     null
   );
 
-  // Latest assistant message without omission does not falsely restore older notice
+  // Intervening general-chat assistant message (no new draft) MUST NOT lose the active partial draft warning on reload (P2)
+  const messagesWithInterveningGeneral = [
+    ...messages,
+    { id: "m2b", role: "user", text: "채용 절차 알려줘" },
+    { id: "m2c", role: "assistant", text: "채용 절차는 서류 심사 후 면접 순으로 진행됩니다." },
+  ];
+  assert.deepEqual(
+    restorePartialExtractionWarning(HANDOFF_PARTIAL_RESPONSE.draft, messagesWithInterveningGeneral),
+    {
+      draftId: HANDOFF_PARTIAL_RESPONSE.draft.draft_id,
+      notice: HANDOFF_PARTIAL_RESPONSE.assistant_content,
+    }
+  );
+
+  // Latest draft-creating assistant message without omission does not falsely restore older notice
   const laterNormalMessages = [
     ...messages,
     { id: "m3", role: "user", text: "대학 경력이 1년 이상인 지원자" },

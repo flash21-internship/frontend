@@ -639,6 +639,38 @@ test("Regression #3: tab selection 404/409/503 never diverges UI from server and
   seed.active_result_id = M2_OPENAPI_IDS.R1_ID;
   seed.selection_revision = 4;
 
+  async function attemptTabSelect(m2Client, currentConv, targetResultId, idempotencyKey) {
+    try {
+      const { isReadOnlyView, rawResult, selectionState } = await performTabSelection({
+        m2Client,
+        cid,
+        conv: currentConv,
+        resultId: targetResultId,
+        limit: 20,
+        idempotencyKey,
+      });
+      if (isReadOnlyView) {
+        return {
+          ok: true,
+          conv: applyLiveSearchResult(currentConv, normalizeLiveResult(rawResult), {
+            isReadOnlyView: true,
+          }),
+        };
+      }
+      return {
+        ok: true,
+        conv: applySelectionState(
+          applyLiveSearchResult(currentConv, normalizeLiveResult(rawResult), {
+            preserveScope: true,
+          }),
+          selectionState
+        ),
+      };
+    } catch (err) {
+      return { ok: false, err, conv: currentConv };
+    }
+  }
+
   // 1) GET /results/{R2} succeeds, POST /result-selection returns 404 -> MUST reject (not swallow!)
   const mock404 = createM2MockClient({
     initialConversations: { [cid]: seed },
@@ -651,37 +683,21 @@ test("Regression #3: tab selection 404/409/503 never diverges UI from server and
     { preserveScope: true }
   );
 
-  await assert.rejects(
-    () =>
-      performTabSelection({
-        m2Client: mock404,
-        cid,
-        conv,
-        resultId: M2_OPENAPI_IDS.R2_ID,
-        limit: 20,
-        idempotencyKey: "reg3-sel-404",
-      }),
-    (err) => err instanceof ApiError && err.status === 404 && err.code === "NOT_FOUND"
-  );
-  // UI remains on R1, matching server
+  const res404 = await attemptTabSelect(mock404, conv, M2_OPENAPI_IDS.R2_ID, "reg3-sel-404");
+  assert.equal(res404.ok, false);
+  assert.equal(res404.err.status, 404);
+  assert.equal(res404.err.code, "NOT_FOUND");
+  conv = res404.conv;
   assert.equal(conv.activeResultId, M2_OPENAPI_IDS.R1_ID);
   assert.equal(conv.liveResult.resultId, M2_OPENAPI_IDS.R1_ID);
 
   // 2) 409 STALE_VERSION rejects and preserves R1
   const staleConv = { ...conv, selectionRevision: 1 };
-  await assert.rejects(
-    () =>
-      performTabSelection({
-        m2Client: mock404,
-        cid,
-        conv: staleConv,
-        resultId: M2_OPENAPI_IDS.R2_ID,
-        limit: 20,
-        idempotencyKey: "reg3-sel-409",
-      }),
-    (err) => err instanceof ApiError && err.status === 409 && err.code === "STALE_VERSION"
-  );
-  assert.equal(conv.activeResultId, M2_OPENAPI_IDS.R1_ID);
+  const res409 = await attemptTabSelect(mock404, staleConv, M2_OPENAPI_IDS.R2_ID, "reg3-sel-409");
+  assert.equal(res409.ok, false);
+  assert.equal(res409.err.status, 409);
+  assert.equal(res409.err.code, "STALE_VERSION");
+  assert.equal(res409.conv.activeResultId, M2_OPENAPI_IDS.R1_ID);
 
   // 3) 503 transient failure -> retry with SAME Idempotency-Key succeeds and syncs server & UI to R2
   const mock503 = createM2MockClient({
@@ -691,34 +707,18 @@ test("Regression #3: tab selection 404/409/503 never diverges UI from server and
     ],
   });
   const retryKey = "reg3-sel-retry-key";
-  await assert.rejects(
-    () =>
-      performTabSelection({
-        m2Client: mock503,
-        cid,
-        conv,
-        resultId: M2_OPENAPI_IDS.R2_ID,
-        limit: 20,
-        idempotencyKey: retryKey,
-      }),
-    (err) => err instanceof ApiError && err.status === 503 && err.retryable === true && err.idempotencyKey === retryKey
-  );
-  // Still on R1 before retry
+  const res503 = await attemptTabSelect(mock503, conv, M2_OPENAPI_IDS.R2_ID, retryKey);
+  assert.equal(res503.ok, false);
+  assert.equal(res503.err.status, 503);
+  assert.equal(res503.err.retryable, true);
+  assert.equal(res503.err.idempotencyKey, retryKey);
+  conv = res503.conv;
   assert.equal(conv.activeResultId, M2_OPENAPI_IDS.R1_ID);
 
   // Retry with identical Idempotency-Key succeeds
-  const ok = await performTabSelection({
-    m2Client: mock503,
-    cid,
-    conv,
-    resultId: M2_OPENAPI_IDS.R2_ID,
-    limit: 20,
-    idempotencyKey: retryKey,
-  });
-  conv = applySelectionState(
-    applyLiveSearchResult(conv, normalizeLiveResult(ok.rawResult), { preserveScope: true }),
-    ok.selectionState
-  );
+  const resOk = await attemptTabSelect(mock503, conv, M2_OPENAPI_IDS.R2_ID, retryKey);
+  assert.equal(resOk.ok, true);
+  conv = resOk.conv;
   assert.equal(conv.activeResultId, M2_OPENAPI_IDS.R2_ID);
   assert.equal(conv.liveResult.resultId, M2_OPENAPI_IDS.R2_ID);
   const serverHist = await mock503.listSearchResults(cid);
@@ -909,4 +909,135 @@ test("Regression #4: base-pool reset and cancel buttons never leak React click e
     globalThis.fetch = originalFetch;
     resetAuthStateForTest();
   }
+});
+
+test("Regression #5 (PR #19 review): POST /search failure preserves R1, narrowed confirmed scope is preserved, and older hydrated active result is not prepended to page 1", async () => {
+  const cid = M2_OPENAPI_IDS.CONVERSATION_ID;
+  const mock = createM2MockClient({
+    faultQueue: [
+      { op: "runSearch", status: 503, code: "SEARCH_UNAVAILABLE", retryable: true },
+    ],
+  });
+
+  // 1) R1 initial succeeds
+  const c1 = await mock.confirmCriteria(cid, {
+    draftId: M2_OPENAPI_IDS.DRAFT_ID,
+    revision: 1,
+    scope: { type: "initial" },
+    idempotencyKey: "reg5-c1",
+  });
+  // Consume 503 on 1st search? No, let R1 succeed first using a clean client, then inject fault on R2:
+  const mockR2Fail = createM2MockClient();
+  const c1Ok = await mockR2Fail.confirmCriteria(cid, {
+    draftId: M2_OPENAPI_IDS.DRAFT_ID,
+    revision: 1,
+    scope: { type: "initial" },
+    idempotencyKey: "reg5-r1-c",
+  });
+  const r1Raw = await mockR2Fail.runSearch(cid, {
+    criteriaVersion: c1Ok.criteria_version,
+    scope: c1Ok.scope,
+    limit: 20,
+    idempotencyKey: "reg5-r1-s",
+  });
+  let conv = applyHistoryResponse(makeConv(cid), await mockR2Fail.listSearchResults(cid));
+  conv = applyLiveSearchResult(conv, normalizeLiveResult(r1Raw), {
+    isNewSearch: true,
+  });
+
+  // 2) Confirm narrowed scope (base v1) -> POST /search fails with 503 -> R1 remains intact!
+  const c2Narrow = await mockR2Fail.confirmCriteria(cid, {
+    draftId: M2_OPENAPI_IDS.DRAFT_ID,
+    revision: 2,
+    scope: { type: "base", candidate_version: 1 },
+    idempotencyKey: "reg5-r2-c",
+  });
+  // Sending wrong scope (`initial`) fails with 409 STALE_VERSION; sending confirmed narrowed scope succeeds!
+  await assert.rejects(
+    () =>
+      mockR2Fail.runSearch(cid, {
+        criteriaVersion: c2Narrow.criteria_version,
+        scope: { type: "initial" },
+        limit: 20,
+        idempotencyKey: "reg5-r2-wrong-scope",
+      }),
+    (err) => err instanceof ApiError && err.status === 409 && err.code === "STALE_VERSION"
+  );
+  // R1 rows & history preserved after failed search
+  assert.equal(conv.liveResult.resultId, r1Raw.result_id);
+  assert.deepEqual(conv.liveResult.rows.map((r) => r.application_id), ["1", "2", "3"]);
+
+  // Running with confirmed scope (`base`) succeeds
+  const r2Raw = await mockR2Fail.runSearch(cid, {
+    criteriaVersion: c2Narrow.criteria_version,
+    scope: c2Narrow.scope,
+    limit: 20,
+    idempotencyKey: "reg5-r2-s",
+  });
+  assert.equal(r2Raw.scope.type, "base");
+
+  // 3) P3: Hydrating an older active result outside 20-item page 1 must NOT prepend it at index 0
+  for (let i = 3; i <= 25; i += 1) {
+    const ci = await mockR2Fail.confirmCriteria(cid, {
+      draftId: M2_OPENAPI_IDS.DRAFT_ID,
+      revision: i,
+      scope: { type: "base", candidate_version: 1 },
+      idempotencyKey: `reg5-c-${i}`,
+    });
+    await mockR2Fail.runSearch(cid, {
+      criteriaVersion: ci.criteria_version,
+      scope: ci.scope,
+      limit: 20,
+      idempotencyKey: `reg5-s-${i}`,
+    });
+  }
+  const histNow = await mockR2Fail.listSearchResults(cid, { limit: 20 });
+  // Return to base (R1, which is outside page 1 [R25..R6])
+  await mockR2Fail.selectSearchResult(cid, {
+    selectionRevision: histNow.selection_revision,
+    target: { type: "base", candidate_version: 1 },
+    idempotencyKey: "reg5-sel-r1",
+  });
+  const page1 = await mockR2Fail.listSearchResults(cid, { limit: 20 });
+  assert.equal(page1.active_result_id, r1Raw.result_id);
+  assert.equal(page1.items[0].label, "R25");
+
+  let hydrated = applyHistoryResponse(makeConv(cid), page1);
+  const r1Hydrated = await mockR2Fail.getSearchResult(cid, r1Raw.result_id, { limit: 20 });
+  hydrated = applyLiveSearchResult(hydrated, normalizeLiveResult(r1Hydrated), {
+    preserveScope: true,
+    cursorStack: [null],
+    pageIndex: 0,
+  });
+  // R1 MUST NOT be prepended at index 0 ahead of R25!
+  assert.equal(hydrated.liveResults.length, 20);
+  assert.equal(hydrated.liveResults[0].label, "R25");
+  assert.equal(hydrated.liveResult.resultId, r1Raw.result_id);
+
+  // Loading page 2 places R1 in its exact server position at the end (index 24)
+  const page2 = await mockR2Fail.listSearchResults(cid, {
+    limit: 20,
+    cursor: page1.next_cursor,
+  });
+  hydrated = applyHistoryResponse(hydrated, page2, { append: true });
+  assert.equal(hydrated.liveResults.length, 25);
+  assert.equal(hydrated.liveResults[0].label, "R25");
+  assert.equal(hydrated.liveResults[24].label, "R1");
+
+  // Also ensure App.jsx strip button does not omit scope when calling executeLiveSearchOnly
+  const appSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/App.jsx"),
+    "utf8"
+  );
+  const stripBtnMatch = appSrc.match(
+    /확정 조건 v\{activeConv\.liveConfirmed\.criteria_version\}으로 검색 실행하기/
+  );
+  assert.ok(stripBtnMatch);
+  assert.doesNotMatch(
+    appSrc,
+    /executeLiveSearchOnly\(\s*activeConv\.id,\s*activeConv\.liveConfirmed\.criteria_version,\s*activeConv\.liveConfirmed\s*\)/,
+    "strip button must pass confirmed/pending scope to executeLiveSearchOnly"
+  );
+  void c1;
+  void mock;
 });

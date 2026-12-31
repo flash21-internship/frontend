@@ -193,8 +193,15 @@ export default function App() {
   const confirmInFlightRef = useRef(false);
   const historyLoadInFlightRef = useRef(false);
   const activeConvIdRef = useRef(null);
-  const hydrateSeqRef = useRef(new Map());
+  const convGenRef = useRef(new Map());
   const resultFetchSeqRef = useRef(new Map());
+
+  const bumpConvGen = useCallback((cid) => {
+    if (!cid) return 0;
+    const next = (convGenRef.current.get(cid) || 0) + 1;
+    convGenRef.current.set(cid, next);
+    return next;
+  }, []);
 
   const isLiveMode = Boolean(currentUser && !currentUser.isDemo);
   const currentConvId = activeConvId || conversations[0]?.id;
@@ -232,9 +239,9 @@ export default function App() {
 
   const hydrateLiveConversation = useCallback(
     async (cid, activeResultIdHint = null, pageSize = 20) => {
-      const nextSeq = (hydrateSeqRef.current.get(cid) || 0) + 1;
-      hydrateSeqRef.current.set(cid, nextSeq);
+      const startGen = bumpConvGen(cid);
       const m2 = getM2Client();
+      if (activeConvIdRef.current === cid) setLiveBusy(true);
       try {
         const [msgPage, critRes, historyRes] = await Promise.all([
           listMessages(cid, { limit: 50 }),
@@ -245,7 +252,7 @@ export default function App() {
             throw err;
           }),
         ]);
-        if (hydrateSeqRef.current.get(cid) !== nextSeq) return;
+        if (convGenRef.current.get(cid) !== startGen) return;
         const mappedMessages = (msgPage?.items || []).map(mapApiMessage);
         const targetResultId = historyRes?.active_result_id ?? activeResultIdHint;
         let hydratedResult = null;
@@ -254,7 +261,7 @@ export default function App() {
             const rawRes = await m2.getSearchResult(cid, targetResultId, {
               limit: pageSize,
             });
-            if (hydrateSeqRef.current.get(cid) !== nextSeq) return;
+            if (convGenRef.current.get(cid) !== startGen) return;
             hydratedResult = normalizeLiveResult(
               rawRes,
               critRes?.confirmed || critRes?.draft || null
@@ -263,9 +270,10 @@ export default function App() {
             hydratedResult = null;
           }
         }
-        if (hydrateSeqRef.current.get(cid) !== nextSeq) return;
-        setConversations((prev) =>
-          prev.map((c) => {
+        if (convGenRef.current.get(cid) !== startGen) return;
+        setConversations((prev) => {
+          if (convGenRef.current.get(cid) !== startGen) return prev;
+          return prev.map((c) => {
             if (c.id !== cid) return c;
             let nextConv = {
               ...c,
@@ -292,15 +300,23 @@ export default function App() {
               });
             }
             return nextConv;
-          })
-        );
+          });
+        });
       } catch (err) {
-        if (err?.status !== 401 && activeConvIdRef.current === cid) {
+        if (
+          err?.status !== 401 &&
+          activeConvIdRef.current === cid &&
+          convGenRef.current.get(cid) === startGen
+        ) {
           showToast(getApiErrorMessage(err));
+        }
+      } finally {
+        if (activeConvIdRef.current === cid && convGenRef.current.get(cid) === startGen) {
+          setLiveBusy(false);
         }
       }
     },
-    [showToast]
+    [bumpConvGen, showToast]
   );
 
   const loadLiveConversations = useCallback(async () => {
@@ -504,6 +520,7 @@ export default function App() {
   }
 
   async function refreshHistoryAndCriteria(cid, { syncDisplayedActive = false } = {}) {
+    bumpConvGen(cid);
     const m2 = getM2Client();
     const [freshCrit, freshHist] = await Promise.all([
       getCriteria(cid).catch(() => null),
@@ -688,12 +705,14 @@ export default function App() {
     const idemKey = messageKey || createIdempotencyKey();
     const createKey = convKey || createIdempotencyKey();
     let cid = resolvedCid;
+    if (cid) bumpConvGen(cid);
     setLiveBusy(true);
     setLiveCriteriaError("");
     setPendingRetry(null);
     try {
       if (!cid) {
         cid = await ensureLiveConversationId(text, createKey);
+        bumpConvGen(cid);
       }
       const res = await sendMessage(cid, {
         content: text,
@@ -768,6 +787,7 @@ export default function App() {
     const cid = activeConv.id;
     const payload = buildEditPayload(activeConv.liveDraft, editedDraft);
     if (!payload) return;
+    bumpConvGen(cid);
     const idemKey = explicitKey || createIdempotencyKey();
     setLiveBusy(true);
     setLiveCriteriaError("");
@@ -816,6 +836,7 @@ export default function App() {
     if (!activeConv?.isLive || !activeConv.liveDraft) return;
     const cid = activeConv.id;
     const { draft_id: draftId, revision } = activeConv.liveDraft;
+    bumpConvGen(cid);
     const idemKey =
       typeof explicitKey === "string" && explicitKey
         ? explicitKey
@@ -871,6 +892,7 @@ export default function App() {
     { scope = createInitialScope(), limit = null, explicitKey = null } = {}
   ) {
     const m2 = getM2Client();
+    bumpConvGen(cid);
     const searchKey = explicitKey || createIdempotencyKey();
     const reqLimit = limit ?? livePageSize;
     setLiveBusy(true);
@@ -955,6 +977,7 @@ export default function App() {
     if (!cid || !latestDraft || confirmInFlightRef.current) return;
 
     confirmInFlightRef.current = true;
+    bumpConvGen(cid);
     const m2 = getM2Client();
     const usedEditKey = editKey || createIdempotencyKey();
     const usedConfirmKey = confirmKey || createIdempotencyKey();
@@ -1050,6 +1073,7 @@ export default function App() {
     const cid = activeConv?.isLive ? activeConv.id : null;
     const targetResultId = targetResultIdOverride || activeConv?.liveResult?.resultId;
     if (!cid || !targetResultId) return;
+    bumpConvGen(cid);
     const m2 = getM2Client();
     const limit = pageSizeOverride ?? livePageSize;
     const reqSeq = (resultFetchSeqRef.current.get(cid) || 0) + 1;
@@ -1108,6 +1132,7 @@ export default function App() {
     }
     const cid = activeConv.id;
     const cursor = activeConv.historyNextCursor;
+    bumpConvGen(cid);
     const m2 = getM2Client();
     historyLoadInFlightRef.current = true;
     setLoadingMoreHistory(true);
@@ -1137,6 +1162,7 @@ export default function App() {
     if (!activeConv?.isLive || !resultId || liveBusy) return false;
     const cid = activeConv.id;
     const m2 = getM2Client();
+    bumpConvGen(cid);
     const reqSeq = (resultFetchSeqRef.current.get(cid) || 0) + 1;
     resultFetchSeqRef.current.set(cid, reqSeq);
     const idemKey = explicitKey || createIdempotencyKey();
@@ -1817,7 +1843,14 @@ export default function App() {
                       executeLiveSearchOnly(
                         activeConv.id,
                         activeConv.liveConfirmed.criteria_version,
-                        activeConv.liveConfirmed
+                        activeConv.liveConfirmed,
+                        {
+                          scope:
+                            activeConv.pendingSearch?.criteria_version ===
+                            activeConv.liveConfirmed.criteria_version
+                              ? activeConv.pendingSearch.scope
+                              : activeConv.liveConfirmed.scope || createInitialScope(),
+                        }
                       )
                     }
                   >
@@ -1918,7 +1951,13 @@ export default function App() {
                         activeConv.id,
                         activeConv.liveConfirmed.criteria_version,
                         activeConv.liveConfirmed,
-                        { scope: activeConv.liveConfirmed.scope || createInitialScope() }
+                        {
+                          scope:
+                            activeConv.pendingSearch?.criteria_version ===
+                            activeConv.liveConfirmed.criteria_version
+                              ? activeConv.pendingSearch.scope
+                              : activeConv.liveConfirmed.scope || createInitialScope(),
+                        }
                       )
                   : null
               }
