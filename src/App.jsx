@@ -43,10 +43,13 @@ import {
   applySelectionState,
   buildConfirmScopeOptions,
   createInitialScope,
+  extractPartialExtractionWarning,
+  getActivePartialWarning,
   getCriteriaForResult,
   getRetryGuidance,
   isReadOnlyHistoryEntry,
   performTabSelection,
+  restorePartialExtractionWarning,
 } from "./utils/liveHistory.js";
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -103,6 +106,7 @@ function createEmptyConversation(title = "2026 상반기 전임교원 채용", e
     criteriaVersion: extras.criteriaVersion ?? null,
     candidateVersion: extras.candidateVersion ?? null,
     liveDraft: extras.liveDraft ?? null,
+    partialDraftWarning: extras.partialDraftWarning ?? null,
     liveConfirmed: extras.liveConfirmed ?? null,
     liveResult: extras.liveResult ?? null,
     liveResults: extras.liveResults ?? [],
@@ -186,6 +190,7 @@ export default function App() {
   const livePageSizeRef = useRef(livePageSize);
   livePageSizeRef.current = livePageSize;
   const newChatInFlightRef = useRef(false);
+  const confirmInFlightRef = useRef(false);
   const historyLoadInFlightRef = useRef(false);
   const activeConvIdRef = useRef(null);
   const hydrateSeqRef = useRef(new Map());
@@ -267,6 +272,11 @@ export default function App() {
               messages: mappedMessages,
               messagesNextCursor: msgPage?.next_cursor || null,
               liveDraft: critRes?.draft || null,
+              partialDraftWarning: restorePartialExtractionWarning(
+                critRes?.draft || null,
+                mappedMessages,
+                c.partialDraftWarning
+              ),
               liveConfirmed: critRes?.confirmed || null,
               criteriaVersion:
                 critRes?.confirmed?.criteria_version ?? c.criteriaVersion ?? null,
@@ -710,16 +720,20 @@ export default function App() {
         });
       }
       setConversations((prev) =>
-        prev.map((c) =>
-          c.id === cid
-            ? {
-                ...c,
-                updatedAt: nowTime(),
-                liveDraft: res.draft ?? c.liveDraft,
-                messages: [...c.messages, ...added],
-              }
-            : c
-        )
+        prev.map((c) => {
+          if (c.id !== cid) return c;
+          const nextDraft = res.draft ?? c.liveDraft;
+          const nextPartialWarning = res.draft
+            ? extractPartialExtractionWarning(res.draft, res.assistant_content)
+            : c.partialDraftWarning;
+          return {
+            ...c,
+            updatedAt: nowTime(),
+            liveDraft: nextDraft,
+            partialDraftWarning: nextPartialWarning,
+            messages: [...c.messages, ...added],
+          };
+        })
       );
       if (activeConvIdRef.current === cid) {
         setInputText("");
@@ -938,8 +952,9 @@ export default function App() {
   ) {
     const cid = explicitCid || (activeConv?.isLive ? activeConv.id : null);
     let latestDraft = baseDraft || activeConv?.liveDraft || null;
-    if (!cid || !latestDraft) return;
+    if (!cid || !latestDraft || confirmInFlightRef.current) return;
 
+    confirmInFlightRef.current = true;
     const m2 = getM2Client();
     const usedEditKey = editKey || createIdempotencyKey();
     const usedConfirmKey = confirmKey || createIdempotencyKey();
@@ -979,6 +994,7 @@ export default function App() {
             ? {
                 ...c,
                 liveDraft: null,
+                partialDraftWarning: null,
                 liveConfirmed: confirmedObj,
                 criteriaVersion: confirmed.criteria_version,
                 candidateVersion: confirmed.candidate_version ?? c.candidateVersion,
@@ -993,6 +1009,7 @@ export default function App() {
             : c
         )
       );
+      confirmInFlightRef.current = false;
       setLiveBusy(false);
       if (confirmed.search_required) {
         await executeLiveSearchOnly(cid, confirmed.criteria_version, confirmedObj, {
@@ -1000,6 +1017,7 @@ export default function App() {
         });
       }
     } catch (err) {
+      confirmInFlightRef.current = false;
       setLiveBusy(false);
       if (err?.status === 401) return;
       const msg = getApiErrorMessage(err);
@@ -1836,6 +1854,7 @@ export default function App() {
                   criteria={activeConv.liveDraft}
                   hasExistingPool={Boolean(activeConv.candidateVersion != null || activeConv.liveResult)}
                   scopeOptions={buildConfirmScopeOptions(activeConv)}
+                  partialWarning={getActivePartialWarning(activeConv)}
                   busy={liveBusy}
                   errorMessage={liveCriteriaError}
                   onSaveEdit={handleLiveSaveCriteria}

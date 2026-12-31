@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   RULE_FIELD_OPTIONS,
   buildEditPayload,
@@ -14,11 +14,13 @@ import {
   updateRuleInGroup,
   validateCriteriaDraft,
 } from "../utils/criteriaModel.js";
+import { evaluateLiveConfirmGate } from "../utils/liveHistory.js";
 
 function LiveCriteriaCard({
   criteria,
   hasExistingPool,
   scopeOptions = null,
+  partialWarning = null,
   busy = false,
   errorMessage = "",
   onSaveEdit,
@@ -38,7 +40,23 @@ function LiveCriteriaCard({
   const [newWorkplace, setNewWorkplace] = useState("");
   const [newMinYears, setNewMinYears] = useState("5");
   const [localError, setLocalError] = useState("");
+  const [pendingPartialReconfirm, setPendingPartialReconfirm] = useState(false);
+  const [approvedPartialKey, setApprovedPartialKey] = useState(null);
   const [pendingRebuildConfirm, setPendingRebuildConfirm] = useState(false);
+  const reviewBtnRef = useRef(null);
+  const submittedRef = useRef(false);
+
+  useEffect(() => {
+    if (!busy) {
+      submittedRef.current = false;
+    }
+  }, [busy]);
+
+  useEffect(() => {
+    if (pendingPartialReconfirm) {
+      reviewBtnRef.current?.focus();
+    }
+  }, [pendingPartialReconfirm]);
 
   const editPayload = useMemo(
     () => buildEditPayload(criteria, edited),
@@ -195,21 +213,56 @@ function LiveCriteriaCard({
     return scopeOptions.find((opt) => opt.key === selectedScopeKey) || scopeOptions[0];
   }, [scopeOptions, selectedScopeKey]);
 
-  function handleConfirmClick() {
+  const currentApprovalKey = `${criteria.draft_id}:${criteria.revision}:${selectedScopeOption.key}`;
+
+  function submitConfirmed(check) {
+    if (busy || submittedRef.current) return;
+    submittedRef.current = true;
+    setPendingPartialReconfirm(false);
+    setPendingRebuildConfirm(false);
+    setApprovedPartialKey(null);
+    onConfirm(check.sanitized, { scope: selectedScopeOption.scope });
+  }
+
+  function handleConfirmClick({ explicitPartialProceed = false, explicitRebuildProceed = false } = {}) {
+    if (busy || submittedRef.current) return;
     setLocalError("");
     const check = validateCriteriaDraft(edited);
     if (!check.ok) {
       setLocalError(check.error);
       return;
     }
-    const isReplacingPool =
-      hasExistingPool && selectedScopeOption.scope?.type === "initial";
-    if (isReplacingPool && !pendingRebuildConfirm) {
+    const nextApprovedPartialKey = explicitPartialProceed
+      ? currentApprovalKey
+      : approvedPartialKey;
+    const gate = evaluateLiveConfirmGate({
+      hasRequiredUnverifiable,
+      hasPartialWarning: Boolean(partialWarning),
+      hasExistingPool,
+      scopeType: selectedScopeOption.scope?.type || "initial",
+      approvedPartialKey: nextApprovedPartialKey,
+      currentApprovalKey,
+      confirmedRebuild: explicitRebuildProceed || pendingRebuildConfirm,
+    });
+
+    if (gate === "blocked_unverifiable") {
+      setLocalError("DB에서 확인할 수 없는 필수 조건이 있어 확정할 수 없습니다. 해당 조건을 수정하거나 삭제해 주세요.");
+      return;
+    }
+    if (gate === "need_partial_reconfirm") {
+      setPendingPartialReconfirm(true);
+      setPendingRebuildConfirm(false);
+      return;
+    }
+    if (gate === "need_rebuild_confirm") {
+      if (explicitPartialProceed) {
+        setApprovedPartialKey(currentApprovalKey);
+      }
+      setPendingPartialReconfirm(false);
       setPendingRebuildConfirm(true);
       return;
     }
-    setPendingRebuildConfirm(false);
-    onConfirm(check.sanitized, { scope: selectedScopeOption.scope });
+    submitConfirmed(check);
   }
 
   function renderRuleRow(rule, scope) {
@@ -587,6 +640,8 @@ function LiveCriteriaCard({
                   checked={selectedScopeOption.key === opt.key}
                   onChange={() => {
                     setSelectedScopeKey(opt.key);
+                    setApprovedPartialKey(null);
+                    setPendingPartialReconfirm(false);
                     setPendingRebuildConfirm(false);
                   }}
                 />
@@ -595,6 +650,56 @@ function LiveCriteriaCard({
             ))}
           </div>
         </fieldset>
+      )}
+
+      {partialWarning && (
+        <div className="criteria-partial-warning" role="alert">
+          <div className="criteria-partial-warning-head">
+            <span className="criteria-partial-warning-badge">주의 · 일부 조건 누락</span>
+            <strong>일부 조건이 반영되지 않았습니다</strong>
+          </div>
+          <p className="criteria-partial-warning-notice">{partialWarning.notice}</p>
+        </div>
+      )}
+
+      {pendingPartialReconfirm && (
+        <div
+          className="criteria-guard-box partial-reconfirm"
+          role="region"
+          aria-label="일부 조건 누락 재확인"
+        >
+          <div>
+            <strong style={{ fontWeight: 700 }}>
+              [재확인 필요] 표시된 조건만으로 검색을 진행할까요?
+            </strong>
+            <div style={{ fontSize: "0.82rem", color: "#8A5300", marginTop: "2px" }}>
+              누락된 조건이 반영되지 않은 상태입니다. 조건을 다시 검토하거나 표시된 조건만으로
+              검색할지 선택해 주세요.
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            <button
+              ref={reviewBtnRef}
+              type="button"
+              className="btn-primary"
+              disabled={busy}
+              onClick={() => {
+                setPendingPartialReconfirm(false);
+                setApprovedPartialKey(null);
+              }}
+            >
+              조건 다시 검토
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={busy || hasRequiredUnverifiable || requiredRules.length === 0}
+              onClick={() => handleConfirmClick({ explicitPartialProceed: true })}
+            >
+              표시된 조건만으로 검색
+            </button>
+          </div>
+        </div>
       )}
 
       {pendingRebuildConfirm && (
@@ -619,8 +724,8 @@ function LiveCriteriaCard({
             <button
               type="button"
               className="btn-primary"
-              disabled={busy}
-              onClick={handleConfirmClick}
+              disabled={busy || hasRequiredUnverifiable || requiredRules.length === 0}
+              onClick={() => handleConfirmClick({ explicitRebuildProceed: true })}
             >
               새 기본 후보 확정하기
             </button>
@@ -654,12 +759,12 @@ function LiveCriteriaCard({
               {busy ? "저장 중..." : "변경 저장"}
             </button>
           )}
-          {!pendingRebuildConfirm && (
+          {!pendingRebuildConfirm && !pendingPartialReconfirm && (
             <button
               type="button"
               className="btn-primary"
-              disabled={busy || requiredRules.length === 0}
-              onClick={handleConfirmClick}
+              disabled={busy || hasRequiredUnverifiable || requiredRules.length === 0}
+              onClick={() => handleConfirmClick()}
             >
               {busy
                 ? "확정 및 검색 중..."
