@@ -27,11 +27,14 @@ function LiveCandidateWorkspace({
   hasPrevPage = false,
   hasNextPage = false,
   loadingPage = false,
+  hasMoreHistory = false,
+  loadingMoreHistory = false,
   onPrevPage,
   onNextPage,
   onChangePageSize,
   onSelectResultTab,
   onResetToBasePool,
+  onLoadMoreHistory,
   onRunPendingSearch,
   onRunConfirmedSearch,
 }) {
@@ -219,6 +222,16 @@ function LiveCandidateWorkspace({
               </button>
             );
           })}
+          {hasMoreHistory && onLoadMoreHistory && (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={loadingMoreHistory}
+              onClick={onLoadMoreHistory}
+            >
+              {loadingMoreHistory ? "이력 불러오는 중..." : "이전 결과 더보기"}
+            </button>
+          )}
         </div>
 
         <div className="scope-status-bar">
@@ -505,11 +518,14 @@ export default function CandidateWorkspace(props) {
         hasPrevPage={props.liveHasPrevPage}
         hasNextPage={props.liveHasNextPage}
         loadingPage={props.livePagingLoading}
+        hasMoreHistory={props.liveHasMoreHistory}
+        loadingMoreHistory={props.liveLoadingMoreHistory}
         onPrevPage={props.onLivePrevPage}
         onNextPage={props.onLiveNextPage}
         onChangePageSize={props.onLivePageSizeChange}
         onSelectResultTab={props.onSelectLiveResultTab}
         onResetToBasePool={props.onResetLiveToBasePool}
+        onLoadMoreHistory={props.onLoadMoreHistory}
         onRunPendingSearch={props.onRunPendingSearch}
         onRunConfirmedSearch={props.onRunConfirmedSearch}
       />

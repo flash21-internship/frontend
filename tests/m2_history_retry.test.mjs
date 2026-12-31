@@ -34,6 +34,7 @@ import {
   formatLiveScopeLabel,
   getRetryGuidance,
   isReadOnlyHistoryEntry,
+  performTabSelection,
 } from "../src/utils/liveHistory.js";
 
 function makeJsonResponse(body, { status = 200, headers = {} } = {}) {
@@ -465,4 +466,258 @@ test("A-06 source badges and 502/503/504 retry guidance with request_id", () => 
   assert.equal(getRetryGuidance(err504).canRetrySameKey, true);
   assert.match(getApiErrorMessage(err503), /검색 DB에 연결할 수 없습니다/);
   assert.notEqual(createIdempotencyKey(), createIdempotencyKey());
+});
+
+test("Regression #1: reload/tab-switch/pagination preserves pendingSearch and latest criteriaVersion until new search succeeds", async () => {
+  const cid = M2_OPENAPI_IDS.CONVERSATION_ID;
+  const mock = createM2MockClient({
+    faultQueue: [
+      { op: "runSearch", status: 504, code: "SEARCH_TIMEOUT", retryable: true },
+    ],
+  });
+
+  // 1) R1 succeeds (criteria_version 1, candidate_version 1)
+  const c1 = await mock.confirmCriteria(cid, {
+    draftId: M2_OPENAPI_IDS.DRAFT_ID,
+    revision: 1,
+    scope: { type: "initial" },
+    idempotencyKey: "reg1-c1",
+  });
+  // Consume 504 on 1st attempt, succeed on retry
+  await assert.rejects(() =>
+    mock.runSearch(cid, { criteriaVersion: 1, scope: c1.scope, idempotencyKey: "reg1-s1" })
+  );
+  const r1Raw = await mock.runSearch(cid, {
+    criteriaVersion: 1,
+    scope: c1.scope,
+    idempotencyKey: "reg1-s1",
+  });
+
+  // 2) Confirm new criteria (criteria_version 2) without running search yet -> pending_search exists
+  const c2 = await mock.confirmCriteria(cid, {
+    draftId: M2_OPENAPI_IDS.DRAFT_ID,
+    revision: 2,
+    scope: { type: "base", candidate_version: 1 },
+    idempotencyKey: "reg1-c2",
+  });
+  assert.equal(c2.criteria_version, 2);
+
+  // 3) Simulate page reload (hydrateLiveConversation): GET /results + GET /results/{R1}
+  const histAfterReload = await mock.listSearchResults(cid);
+  assert.equal(histAfterReload.active_result_id, r1Raw.result_id);
+  assert.equal(histAfterReload.pending_search?.criteria_version, 2);
+
+  let conv = { ...makeConv(cid), criteriaVersion: 2 };
+  conv = applyHistoryResponse(conv, histAfterReload);
+  const r1Fetched = await mock.getSearchResult(cid, r1Raw.result_id);
+  conv = applyLiveSearchResult(conv, normalizeLiveResult(r1Fetched), {
+    preserveScope: true,
+    cursorStack: [null],
+    pageIndex: 0,
+  });
+
+  // Both R1 result AND pendingSearch (criteria_version 2) MUST remain intact, and criteriaVersion stays 2!
+  assert.equal(conv.liveResult.resultId, r1Raw.result_id);
+  assert.equal(conv.pendingSearch?.criteria_version, 2);
+  assert.equal(conv.criteriaVersion, 2);
+
+  // Pagination within R1 also preserves pendingSearch
+  conv = applyLiveSearchResult(conv, normalizeLiveResult(r1Fetched), {
+    isPageFetch: true,
+    cursorStack: [null, "cur-2"],
+    pageIndex: 1,
+  });
+  assert.equal(conv.pendingSearch?.criteria_version, 2);
+
+  // 4) Execute pending search -> R2 succeeds -> pendingSearch is cleared
+  const r2Raw = await mock.runSearch(cid, {
+    criteriaVersion: 2,
+    scope: c2.scope,
+    idempotencyKey: "reg1-s2",
+  });
+  conv = applyLiveSearchResult(conv, normalizeLiveResult(r2Raw), {
+    isNewSearch: true,
+    cursorStack: [null],
+    pageIndex: 0,
+  });
+  assert.equal(conv.pendingSearch, null);
+  const histAfterSearch = await mock.listSearchResults(cid);
+  conv = applyHistoryResponse(conv, histAfterSearch);
+  assert.equal(conv.pendingSearch, null);
+  assert.equal(conv.activeResultId, r2Raw.result_id);
+});
+
+test("Regression #2: history pagination appends 25+ results deduplicated in server order without disturbing active state", async () => {
+  const cid = M2_OPENAPI_IDS.CONVERSATION_ID;
+  const mock = createM2MockClient();
+
+  // Create 25 results (R1 initial + R2..R25 follow-ups)
+  const c1 = await mock.confirmCriteria(cid, {
+    draftId: M2_OPENAPI_IDS.DRAFT_ID,
+    revision: 1,
+    scope: { type: "initial" },
+    idempotencyKey: "reg2-c1",
+  });
+  const r1Raw = await mock.runSearch(cid, {
+    criteriaVersion: c1.criteria_version,
+    scope: c1.scope,
+    idempotencyKey: "reg2-s1",
+  });
+
+  let lastRaw = r1Raw;
+  for (let i = 2; i <= 25; i += 1) {
+    const ci = await mock.confirmCriteria(cid, {
+      draftId: M2_OPENAPI_IDS.DRAFT_ID,
+      revision: i,
+      scope: { type: "base", candidate_version: 1 },
+      idempotencyKey: `reg2-c${i}`,
+    });
+    lastRaw = await mock.runSearch(cid, {
+      criteriaVersion: ci.criteria_version,
+      scope: ci.scope,
+      idempotencyKey: `reg2-s${i}`,
+    });
+  }
+
+  // First page: 20 newest items (R25..R6) + next_cursor
+  const page1 = await mock.listSearchResults(cid, { limit: 20 });
+  assert.equal(page1.items.length, 20);
+  assert.equal(page1.items[0].label, "R25");
+  assert.equal(page1.items[19].label, "R6");
+  assert.ok(page1.next_cursor);
+
+  let conv = applyHistoryResponse(makeConv(cid), page1);
+  conv = applyLiveSearchResult(conv, normalizeLiveResult(lastRaw), {
+    preserveScope: true,
+    cursorStack: [null, "applicant-page-2"],
+    pageIndex: 1,
+  });
+
+  // Load more history using cursor (append: true)
+  const page2 = await mock.listSearchResults(cid, {
+    limit: 20,
+    cursor: page1.next_cursor,
+  });
+  assert.equal(page2.items.length, 5);
+  assert.equal(page2.next_cursor, null);
+
+  conv = applyHistoryResponse(conv, page2, { append: true });
+
+  // All 25 unique entries in exact server order (R25..R1), no duplicates/missing
+  assert.equal(conv.liveResults.length, 25);
+  assert.equal(new Set(conv.liveResults.map((r) => r.resultId)).size, 25);
+  assert.equal(conv.liveResults[0].label, "R25");
+  assert.equal(conv.liveResults[24].label, "R1");
+  assert.equal(conv.historyNextCursor, null);
+
+  // Active result, scope, and independent applicant pagination preserved!
+  assert.equal(conv.activeResultId, lastRaw.result_id);
+  assert.equal(conv.livePageIndex, 1);
+  assert.deepEqual(conv.liveCursorStack, [null, "applicant-page-2"]);
+
+  // Selecting R1 loaded from page 2 (return to base pool) works cleanly
+  const { isReadOnlyView, rawResult, selectionState } = await performTabSelection({
+    m2Client: mock,
+    cid,
+    conv,
+    resultId: r1Raw.result_id,
+    limit: 20,
+    idempotencyKey: "reg2-sel-r1",
+  });
+  assert.equal(isReadOnlyView, false);
+  assert.equal(rawResult.result_id, r1Raw.result_id);
+  assert.equal(selectionState.active_result_id, r1Raw.result_id);
+});
+
+test("Regression #3: tab selection 404/409/503 never diverges UI from server and retries with same Idempotency-Key", async () => {
+  const cid = M2_OPENAPI_IDS.CONVERSATION_ID;
+  const seed = createOpenApiExampleSeed();
+  // Start with R1 active (selection_revision 4)
+  seed.active_result_id = M2_OPENAPI_IDS.R1_ID;
+  seed.selection_revision = 4;
+
+  // 1) GET /results/{R2} succeeds, POST /result-selection returns 404 -> MUST reject (not swallow!)
+  const mock404 = createM2MockClient({
+    initialConversations: { [cid]: seed },
+    faultQueue: [{ op: "selectSearchResult", status: 404, code: "NOT_FOUND", retryable: false }],
+  });
+  let conv = applyHistoryResponse(makeConv(cid), await mock404.listSearchResults(cid));
+  conv = applyLiveSearchResult(
+    conv,
+    normalizeLiveResult(await mock404.getSearchResult(cid, M2_OPENAPI_IDS.R1_ID)),
+    { preserveScope: true }
+  );
+
+  await assert.rejects(
+    () =>
+      performTabSelection({
+        m2Client: mock404,
+        cid,
+        conv,
+        resultId: M2_OPENAPI_IDS.R2_ID,
+        limit: 20,
+        idempotencyKey: "reg3-sel-404",
+      }),
+    (err) => err instanceof ApiError && err.status === 404 && err.code === "NOT_FOUND"
+  );
+  // UI remains on R1, matching server
+  assert.equal(conv.activeResultId, M2_OPENAPI_IDS.R1_ID);
+  assert.equal(conv.liveResult.resultId, M2_OPENAPI_IDS.R1_ID);
+
+  // 2) 409 STALE_VERSION rejects and preserves R1
+  const staleConv = { ...conv, selectionRevision: 1 };
+  await assert.rejects(
+    () =>
+      performTabSelection({
+        m2Client: mock404,
+        cid,
+        conv: staleConv,
+        resultId: M2_OPENAPI_IDS.R2_ID,
+        limit: 20,
+        idempotencyKey: "reg3-sel-409",
+      }),
+    (err) => err instanceof ApiError && err.status === 409 && err.code === "STALE_VERSION"
+  );
+  assert.equal(conv.activeResultId, M2_OPENAPI_IDS.R1_ID);
+
+  // 3) 503 transient failure -> retry with SAME Idempotency-Key succeeds and syncs server & UI to R2
+  const mock503 = createM2MockClient({
+    initialConversations: { [cid]: seed },
+    faultQueue: [
+      { op: "selectSearchResult", status: 503, code: "CONVERSATION_UNAVAILABLE", retryable: true },
+    ],
+  });
+  const retryKey = "reg3-sel-retry-key";
+  await assert.rejects(
+    () =>
+      performTabSelection({
+        m2Client: mock503,
+        cid,
+        conv,
+        resultId: M2_OPENAPI_IDS.R2_ID,
+        limit: 20,
+        idempotencyKey: retryKey,
+      }),
+    (err) => err instanceof ApiError && err.status === 503 && err.retryable === true && err.idempotencyKey === retryKey
+  );
+  // Still on R1 before retry
+  assert.equal(conv.activeResultId, M2_OPENAPI_IDS.R1_ID);
+
+  // Retry with identical Idempotency-Key succeeds
+  const ok = await performTabSelection({
+    m2Client: mock503,
+    cid,
+    conv,
+    resultId: M2_OPENAPI_IDS.R2_ID,
+    limit: 20,
+    idempotencyKey: retryKey,
+  });
+  conv = applySelectionState(
+    applyLiveSearchResult(conv, normalizeLiveResult(ok.rawResult), { preserveScope: true }),
+    ok.selectionState
+  );
+  assert.equal(conv.activeResultId, M2_OPENAPI_IDS.R2_ID);
+  assert.equal(conv.liveResult.resultId, M2_OPENAPI_IDS.R2_ID);
+  const serverHist = await mock503.listSearchResults(cid);
+  assert.equal(serverHist.active_result_id, M2_OPENAPI_IDS.R2_ID);
 });

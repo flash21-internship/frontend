@@ -94,7 +94,9 @@ export function toHistoryEntry(normalizedResult) {
 
 /**
  * Apply `GET /api/conversations/{cid}/results` (`History`) to conversation state.
- * Preserves any cached `criteria` snapshots on existing entries and never mixes selection state.
+ * - `append: false` (default): replaces list and syncs server selection & `pendingSearch`.
+ * - `append: true` ("이전 결과 더보기"): appends older entries deduplicated by `resultId`
+ *   in server order while preserving current selection, scope, displayed result, and applicant pagination.
  */
 export function applyHistoryResponse(conv, history, { append = false } = {}) {
   if (!conv || !history) return conv;
@@ -110,15 +112,17 @@ export function applyHistoryResponse(conv, history, { append = false } = {}) {
       return prev ? { ...prev, ...entry, criteria: entry.criteria || prev.criteria } : entry;
     });
 
-  let merged;
   if (append) {
     const seen = new Set((conv.liveResults || []).map((i) => i.resultId));
-    merged = [
+    const appended = [
       ...(conv.liveResults || []),
       ...incoming.filter((i) => !seen.has(i.resultId)),
     ];
-  } else {
-    merged = incoming;
+    return {
+      ...conv,
+      historyNextCursor: history.next_cursor ?? null,
+      liveResults: appended,
+    };
   }
 
   const candidateVersion = history.candidate_version ?? null;
@@ -133,7 +137,7 @@ export function applyHistoryResponse(conv, history, { append = false } = {}) {
     selectionRevision: Number(history.selection_revision ?? 0),
     pendingSearch: history.pending_search ?? null,
     historyNextCursor: history.next_cursor ?? null,
-    liveResults: merged,
+    liveResults: incoming,
     nextSearchScope: deriveScopeFromSelection({
       candidateVersion,
       rootResultId,
@@ -167,6 +171,10 @@ export function applySelectionState(conv, state) {
 
 /**
  * Upsert a normalized `ResultPage` (`POST /search` or `GET /results/{rid}`) into conversation state.
+ * - `isNewSearch: true`: clears `pendingSearch` and updates `criteriaVersion` (only when a new
+ *   `POST /search` actually succeeded).
+ * - `isNewSearch: false` (default — hydration, tab switch, page fetch, read-only view): preserves
+ *   `pendingSearch` and never overwrites a newer confirmed `criteriaVersion` with an older result's version.
  * - `isReadOnlyView: true`: only updates the currently displayed `liveResult` (and caches criteria),
  *   without changing `activeResultId`, `candidateVersion`, `rootResultId`, or `nextSearchScope`.
  * - `isPageFetch: true`: preserves `nextSearchScope` and `activeResultId`.
@@ -176,6 +184,7 @@ export function applyLiveSearchResult(
   conv,
   normalizedResult,
   {
+    isNewSearch = false,
     isPageFetch = false,
     isReadOnlyView = false,
     preserveScope = false,
@@ -239,13 +248,17 @@ export function applyLiveSearchResult(
     });
   }
 
+  const nextCriteriaVersion = isNewSearch
+    ? (normalizedResult.criteriaVersion ?? conv.criteriaVersion ?? null)
+    : (conv.criteriaVersion ?? normalizedResult.criteriaVersion ?? null);
+
   return {
     ...conv,
-    criteriaVersion: normalizedResult.criteriaVersion ?? conv.criteriaVersion ?? null,
+    criteriaVersion: nextCriteriaVersion,
     candidateVersion: nextCandidateVersion,
     rootResultId: nextRootResultId,
     activeResultId: nextActiveResultId,
-    pendingSearch: isPageFetch ? conv.pendingSearch : null,
+    pendingSearch: isNewSearch ? null : (conv.pendingSearch ?? null),
     liveResult: normalizedResult,
     liveResults: nextHistory,
     nextSearchScope: nextScope,
@@ -425,5 +438,57 @@ export function getRetryGuidance(err) {
     detail:
       "기존 검색 결과는 그대로 유지됩니다. 동일한 요청 키로 다시 시도할 수 있습니다.",
     canRetrySameKey: Boolean(err?.retryable),
+  };
+}
+
+/**
+ * Execute the M2 tab selection contract (`M2_API.md` Section 3):
+ * - Older `candidate_version` results: read-only `GET /results/{rid}` only (never calls `POST /result-selection`).
+ * - Current `candidate_version` results: `GET /results/{rid}` FIRST, then `POST /result-selection`.
+ *   404 / 409 / 5xx errors from `POST /result-selection` are NEVER swallowed so UI state never diverges from server.
+ */
+export async function performTabSelection({
+  m2Client,
+  cid,
+  conv,
+  resultId,
+  limit = 20,
+  idempotencyKey,
+}) {
+  const entry = (conv?.liveResults || []).find((r) => r.resultId === String(resultId));
+  const isPastVersion = isReadOnlyHistoryEntry(entry, conv?.candidateVersion);
+
+  const rawResult = await m2Client.getSearchResult(cid, resultId, {
+    limit,
+    cursor: null,
+  });
+
+  if (isPastVersion) {
+    return {
+      isReadOnlyView: true,
+      rawResult,
+      selectionState: null,
+    };
+  }
+
+  const target =
+    String(resultId) === String(conv?.rootResultId)
+      ? { type: "base", candidate_version: conv.candidateVersion }
+      : {
+          type: "result",
+          candidate_version: conv.candidateVersion,
+          result_id: String(resultId),
+        };
+
+  const selectionState = await m2Client.selectSearchResult(cid, {
+    selectionRevision: conv?.selectionRevision ?? 0,
+    target,
+    idempotencyKey,
+  });
+
+  return {
+    isReadOnlyView: false,
+    rawResult,
+    selectionState,
   };
 }

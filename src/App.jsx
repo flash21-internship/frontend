@@ -46,6 +46,7 @@ import {
   getCriteriaForResult,
   getRetryGuidance,
   isReadOnlyHistoryEntry,
+  performTabSelection,
 } from "./utils/liveHistory.js";
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -166,6 +167,7 @@ export default function App() {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toastMsg, setToastMsg] = useState(null);
   const [liveBusy, setLiveBusy] = useState(false);
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
   const [livePageSize, setLivePageSize] = useState(20);
   const [liveCriteriaError, setLiveCriteriaError] = useState("");
   const [pendingRetry, setPendingRetry] = useState(null);
@@ -184,6 +186,7 @@ export default function App() {
   const livePageSizeRef = useRef(livePageSize);
   livePageSizeRef.current = livePageSize;
   const newChatInFlightRef = useRef(false);
+  const historyLoadInFlightRef = useRef(false);
   const activeConvIdRef = useRef(null);
   const hydrateSeqRef = useRef(new Map());
   const resultFetchSeqRef = useRef(new Map());
@@ -490,12 +493,26 @@ export default function App() {
     });
   }
 
-  async function refreshHistoryAndCriteria(cid) {
+  async function refreshHistoryAndCriteria(cid, { syncDisplayedActive = false } = {}) {
     const m2 = getM2Client();
     const [freshCrit, freshHist] = await Promise.all([
       getCriteria(cid).catch(() => null),
       m2.listSearchResults(cid, { limit: 20 }).catch(() => null),
     ]);
+    let syncedActiveResult = null;
+    if (syncDisplayedActive && freshHist?.active_result_id) {
+      try {
+        const rawActive = await m2.getSearchResult(cid, freshHist.active_result_id, {
+          limit: livePageSizeRef.current,
+        });
+        syncedActiveResult = normalizeLiveResult(
+          rawActive,
+          freshCrit?.confirmed || freshCrit?.draft || null
+        );
+      } catch {
+        syncedActiveResult = null;
+      }
+    }
     setConversations((prev) =>
       prev.map((c) => {
         if (c.id !== cid) return c;
@@ -505,10 +522,19 @@ export default function App() {
             ...next,
             liveDraft: freshCrit.draft || null,
             liveConfirmed: freshCrit.confirmed || null,
+            criteriaVersion:
+              freshCrit.confirmed?.criteria_version ?? next.criteriaVersion ?? null,
           };
         }
         if (freshHist) {
           next = applyHistoryResponse(next, freshHist);
+        }
+        if (syncedActiveResult) {
+          next = applyLiveSearchResult(next, syncedActiveResult, {
+            preserveScope: true,
+            cursorStack: [null],
+            pageIndex: 0,
+          });
         }
         return next;
       })
@@ -848,6 +874,7 @@ export default function App() {
         prev.map((c) => {
           if (c.id !== cid) return c;
           let updated = applyLiveSearchResult(c, normalized, {
+            isNewSearch: true,
             cursorStack: [null],
             pageIndex: 0,
           });
@@ -1049,71 +1076,82 @@ export default function App() {
     }
   }
 
-  async function handleSelectLiveResultTab(resultId, explicitKey = null) {
-    if (!activeConv?.isLive || !resultId || liveBusy) return;
-    const cid = activeConv.id;
-    const entry = (activeConv.liveResults || []).find((r) => r.resultId === resultId);
-    const isPastVersion = isReadOnlyHistoryEntry(entry, activeConv.candidateVersion);
-
-    // Past candidate_version results are read-only GET (never call POST /result-selection)
-    if (isPastVersion) {
-      await handleLivePageFetch(null, 0, [null], null, resultId, {
-        isTabSwitch: true,
-        isReadOnlyView: true,
-      });
+  async function handleLoadMoreHistory() {
+    if (
+      !activeConv?.isLive ||
+      !activeConv.historyNextCursor ||
+      loadingMoreHistory ||
+      historyLoadInFlightRef.current
+    ) {
       return;
     }
+    const cid = activeConv.id;
+    const cursor = activeConv.historyNextCursor;
+    const m2 = getM2Client();
+    historyLoadInFlightRef.current = true;
+    setLoadingMoreHistory(true);
+    try {
+      const moreHistory = await m2.listSearchResults(cid, {
+        limit: 20,
+        cursor,
+      });
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === cid
+            ? applyHistoryResponse(c, moreHistory, { append: true })
+            : c
+        )
+      );
+    } catch (err) {
+      if (err?.status !== 401 && activeConvIdRef.current === cid) {
+        showToast(getApiErrorMessage(err));
+      }
+    } finally {
+      historyLoadInFlightRef.current = false;
+      setLoadingMoreHistory(false);
+    }
+  }
 
+  async function handleSelectLiveResultTab(resultId, explicitKey = null) {
+    if (!activeConv?.isLive || !resultId || liveBusy) return false;
+    const cid = activeConv.id;
     const m2 = getM2Client();
     const reqSeq = (resultFetchSeqRef.current.get(cid) || 0) + 1;
     resultFetchSeqRef.current.set(cid, reqSeq);
     const idemKey = explicitKey || createIdempotencyKey();
     const linkedCriteria = getCriteriaForResult(activeConv, resultId);
-    const target =
-      resultId === activeConv.rootResultId
-        ? { type: "base", candidate_version: activeConv.candidateVersion }
-        : {
-            type: "result",
-            candidate_version: activeConv.candidateVersion,
-            result_id: resultId,
-          };
 
     setLiveBusy(true);
     setPendingRetry(null);
     try {
-      // M2_API.md Section 3: fetch detail FIRST, then save selection, swap UI only when both succeed
-      const raw = await m2.getSearchResult(cid, resultId, {
+      const { isReadOnlyView, rawResult, selectionState } = await performTabSelection({
+        m2Client: m2,
+        cid,
+        conv: activeConv,
+        resultId,
         limit: livePageSize,
-        cursor: null,
+        idempotencyKey: idemKey,
       });
-      if (resultFetchSeqRef.current.get(cid) !== reqSeq) return;
+      if (resultFetchSeqRef.current.get(cid) !== reqSeq) return false;
 
-      let state = null;
-      if (activeConv.candidateVersion != null) {
-        state = await m2
-          .selectSearchResult(cid, {
-            selectionRevision: activeConv.selectionRevision ?? 0,
-            target,
-            idempotencyKey: idemKey,
-          })
-          .catch((err) => {
-            if (err?.status === 404) return null;
-            throw err;
-          });
-      }
-      if (resultFetchSeqRef.current.get(cid) !== reqSeq) return;
-
-      const normalized = normalizeLiveResult(raw, linkedCriteria);
+      const normalized = normalizeLiveResult(rawResult, linkedCriteria);
       setConversations((prev) =>
         prev.map((c) => {
           if (c.id !== cid) return c;
+          if (isReadOnlyView) {
+            return applyLiveSearchResult(c, normalized, {
+              isReadOnlyView: true,
+              cursorStack: [null],
+              pageIndex: 0,
+            });
+          }
           let next = applyLiveSearchResult(c, normalized, {
-            preserveScope: Boolean(state),
+            preserveScope: true,
             cursorStack: [null],
             pageIndex: 0,
           });
-          if (state) {
-            next = applySelectionState(next, state);
+          if (selectionState) {
+            next = applySelectionState(next, selectionState);
           }
           return next;
         })
@@ -1121,10 +1159,11 @@ export default function App() {
       if (activeConvIdRef.current === cid) {
         setSelectedProfId(null);
       }
+      return true;
     } catch (err) {
-      if (err?.status === 401) return;
+      if (err?.status === 401) return false;
       if (err?.code === "STALE_VERSION" || err?.status === 404) {
-        await refreshHistoryAndCriteria(cid);
+        await refreshHistoryAndCriteria(cid, { syncDisplayedActive: true });
       }
       if (activeConvIdRef.current === cid) {
         showToast(getApiErrorMessage(err));
@@ -1132,6 +1171,7 @@ export default function App() {
           handleSelectLiveResultTab(resultId, idemKey)
         );
       }
+      return false;
     } finally {
       setLiveBusy(false);
     }
@@ -1139,8 +1179,9 @@ export default function App() {
 
   async function handleResetLiveToBasePool(explicitKey = null) {
     if (!activeConv?.isLive || !activeConv.rootResultId || liveBusy) return;
-    await handleSelectLiveResultTab(activeConv.rootResultId, explicitKey);
-    if (activeConvIdRef.current === activeConv.id) {
+    const cid = activeConv.id;
+    const ok = await handleSelectLiveResultTab(activeConv.rootResultId, explicitKey);
+    if (ok && activeConvIdRef.current === cid) {
       showToast("1차 기본 후보로 돌아갔습니다. 기존 결과 이력은 그대로 유지됩니다.");
     }
   }
@@ -1830,11 +1871,14 @@ export default function App() {
               liveHasPrevPage={activeConv.livePageIndex > 0}
               liveHasNextPage={Boolean(activeConv.liveResult?.nextCursor)}
               livePagingLoading={liveBusy}
+              liveHasMoreHistory={Boolean(activeConv.historyNextCursor)}
+              liveLoadingMoreHistory={loadingMoreHistory}
               onLivePrevPage={handleLivePrevPage}
               onLiveNextPage={handleLiveNextPage}
               onLivePageSizeChange={handleLivePageSizeChange}
               onSelectLiveResultTab={handleSelectLiveResultTab}
               onResetLiveToBasePool={handleResetLiveToBasePool}
+              onLoadMoreHistory={handleLoadMoreHistory}
               onRunPendingSearch={(pending) =>
                 executeLiveSearchOnly(
                   activeConv.id,
