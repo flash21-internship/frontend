@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 
 import {
   ApiError,
+  cancelCriteria,
   confirmCriteria,
   createIdempotencyKey,
   getApiErrorMessage,
@@ -720,4 +723,190 @@ test("Regression #3: tab selection 404/409/503 never diverges UI from server and
   assert.equal(conv.liveResult.resultId, M2_OPENAPI_IDS.R2_ID);
   const serverHist = await mock503.listSearchResults(cid);
   assert.equal(serverHist.active_result_id, M2_OPENAPI_IDS.R2_ID);
+});
+
+test("Regression #4: base-pool reset and cancel buttons never leak React click event as Idempotency-Key", async () => {
+  // 1) Static wiring guard: App.jsx must wrap zero-arg explicitKey handlers in arrow functions
+  const appSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, "../src/App.jsx"),
+    "utf8"
+  );
+  assert.doesNotMatch(
+    appSrc,
+    /onResetLiveToBasePool=\{handleResetLiveToBasePool\}/,
+    "onResetLiveToBasePool must not pass handleResetLiveToBasePool directly to onClick"
+  );
+  assert.doesNotMatch(
+    appSrc,
+    /onCancel=\{handleLiveCancelCriteria\}/,
+    "onCancel must not pass handleLiveCancelCriteria directly to onClick"
+  );
+
+  // 2) Full HTTP flow: R1 -> R2 -> reset to base pool (even if a React click event object is passed) -> reload -> retry
+  const originalFetch = globalThis.fetch;
+  resetAuthStateForTest();
+  const cid = M2_OPENAPI_IDS.CONVERSATION_ID;
+  const mock = createM2MockClient();
+  const seenSelectionKeys = [];
+  const seenCancelKeys = [];
+  const ASCII_IDEM_RE = /^[!-~]{1,128}$/;
+
+  globalThis.fetch = async (url, init = {}) => {
+    if (url === "/api/auth/login") {
+      return makeJsonResponse({
+        user_id: "u1",
+        display_name: "담당자",
+        csrf_token: "csrf-click-test",
+      });
+    }
+    if (url === `/api/conversations/${cid}/criteria/confirm`) {
+      const body = JSON.parse(init.body);
+      const res = await mock.confirmCriteria(cid, {
+        draftId: body.draft_id,
+        revision: body.revision,
+        scope: body.scope,
+        idempotencyKey: init.headers.get("Idempotency-Key"),
+      });
+      return makeJsonResponse(res, { status: 200 });
+    }
+    if (url === `/api/conversations/${cid}/search`) {
+      const body = JSON.parse(init.body);
+      const res = await mock.runSearch(cid, {
+        criteriaVersion: body.criteria_version,
+        scope: body.scope,
+        limit: body.limit,
+        idempotencyKey: init.headers.get("Idempotency-Key"),
+      });
+      return makeJsonResponse(res, { status: 201 });
+    }
+    if (url === `/api/conversations/${cid}/result-selection`) {
+      const key = init.headers.get("Idempotency-Key");
+      seenSelectionKeys.push(key);
+      if (!ASCII_IDEM_RE.test(key || "") || key === "[object Object]") {
+        return makeJsonResponse(
+          { error: { code: "INVALID_INPUT", message: "Invalid Idempotency-Key", retryable: false } },
+          { status: 422 }
+        );
+      }
+      const body = JSON.parse(init.body);
+      const res = await mock.selectSearchResult(cid, {
+        selectionRevision: body.selection_revision,
+        target: body.target,
+        idempotencyKey: key,
+      });
+      return makeJsonResponse(res, { status: 200 });
+    }
+    if (url === `/api/conversations/${cid}/criteria/cancel`) {
+      const key = init.headers.get("Idempotency-Key");
+      seenCancelKeys.push(key);
+      if (!ASCII_IDEM_RE.test(key || "") || key === "[object Object]") {
+        return makeJsonResponse(
+          { error: { code: "INVALID_INPUT", message: "Invalid Idempotency-Key", retryable: false } },
+          { status: 422 }
+        );
+      }
+      return { ok: true, status: 204, headers: new Headers() };
+    }
+    if (url.startsWith(`/api/conversations/${cid}/results?`)) {
+      const res = await mock.listSearchResults(cid);
+      return makeJsonResponse(res, { status: 200 });
+    }
+    if (url.startsWith(`/api/conversations/${cid}/results/`)) {
+      const rid = url.split("/results/")[1].split("?")[0];
+      const res = await mock.getSearchResult(cid, rid);
+      return makeJsonResponse(res, { status: 200 });
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+
+  try {
+    await loginUser({ username: "admin", password: "pw" });
+
+    // R1 initial search
+    const c1 = await confirmCriteria(cid, {
+      draftId: M2_OPENAPI_IDS.DRAFT_ID,
+      revision: 1,
+      scope: { type: "initial" },
+      idempotencyKey: "click-c1",
+    });
+    const r1Raw = await runSearch(cid, {
+      criteriaVersion: c1.criteria_version,
+      scope: c1.scope,
+      limit: 20,
+      idempotencyKey: "click-s1",
+    });
+
+    // R2 follow-up search
+    const c2 = await confirmCriteria(cid, {
+      draftId: M2_OPENAPI_IDS.DRAFT_ID,
+      revision: 2,
+      scope: { type: "base", candidate_version: 1 },
+      idempotencyKey: "click-c2",
+    });
+    const r2Raw = await runSearch(cid, {
+      criteriaVersion: c2.criteria_version,
+      scope: c2.scope,
+      limit: 20,
+      idempotencyKey: "click-s2",
+    });
+
+    let conv = applyHistoryResponse(makeConv(cid), await listSearchResults(cid));
+    conv = applyLiveSearchResult(conv, normalizeLiveResult(r2Raw), { preserveScope: true });
+    assert.equal(conv.activeResultId, r2Raw.result_id);
+
+    // Simulate a React SyntheticBaseEvent object accidentally passed as idempotencyKey
+    const fakeReactClickEvent = {
+      type: "click",
+      nativeEvent: {},
+      target: {},
+      preventDefault() {},
+    };
+
+    // Base-pool reset succeeds with 200 OK and valid ASCII Idempotency-Key (never "[object Object]")
+    const state = await selectSearchResult(cid, {
+      selectionRevision: conv.selectionRevision,
+      target: { type: "base", candidate_version: 1 },
+      idempotencyKey: fakeReactClickEvent,
+    });
+    assert.equal(state.active_result_id, r1Raw.result_id);
+    assert.match(seenSelectionKeys[0], ASCII_IDEM_RE);
+    assert.notEqual(seenSelectionKeys[0], "[object Object]");
+
+    // Cancel criteria with accidental click event also generates valid ASCII key
+    await cancelCriteria(cid, {
+      draftId: M2_OPENAPI_IDS.DRAFT_ID,
+      revision: 3,
+      idempotencyKey: fakeReactClickEvent,
+    });
+    assert.match(seenCancelKeys[0], ASCII_IDEM_RE);
+    assert.notEqual(seenCancelKeys[0], "[object Object]");
+
+    // Reload restores R1 as active and preserves R2 in history
+    const reloadedHist = await listSearchResults(cid);
+    const reloadedConv = applyHistoryResponse(makeConv(cid), reloadedHist);
+    assert.equal(reloadedConv.activeResultId, r1Raw.result_id);
+    assert.deepEqual(
+      reloadedConv.liveResults.map((r) => r.label),
+      ["R2", "R1"]
+    );
+
+    // Retry with explicit string key preserves the exact Idempotency-Key
+    const explicitRetryKey = "retry-select-key-123";
+    const sRetry1 = await selectSearchResult(cid, {
+      selectionRevision: reloadedConv.selectionRevision,
+      target: { type: "result", candidate_version: 1, result_id: r2Raw.result_id },
+      idempotencyKey: explicitRetryKey,
+    });
+    const sRetry2 = await selectSearchResult(cid, {
+      selectionRevision: reloadedConv.selectionRevision,
+      target: { type: "result", candidate_version: 1, result_id: r2Raw.result_id },
+      idempotencyKey: explicitRetryKey,
+    });
+    assert.equal(seenSelectionKeys[1], explicitRetryKey);
+    assert.equal(seenSelectionKeys[2], explicitRetryKey);
+    assert.deepEqual(sRetry1, sRetry2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetAuthStateForTest();
+  }
 });

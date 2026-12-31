@@ -802,7 +802,10 @@ export default function App() {
     if (!activeConv?.isLive || !activeConv.liveDraft) return;
     const cid = activeConv.id;
     const { draft_id: draftId, revision } = activeConv.liveDraft;
-    const idemKey = explicitKey || createIdempotencyKey();
+    const idemKey =
+      typeof explicitKey === "string" && explicitKey
+        ? explicitKey
+        : createIdempotencyKey();
     setLiveBusy(true);
     setLiveCriteriaError("");
     setPendingRetry(null);
@@ -1180,7 +1183,9 @@ export default function App() {
   async function handleResetLiveToBasePool(explicitKey = null) {
     if (!activeConv?.isLive || !activeConv.rootResultId || liveBusy) return;
     const cid = activeConv.id;
-    const ok = await handleSelectLiveResultTab(activeConv.rootResultId, explicitKey);
+    const safeKey =
+      typeof explicitKey === "string" && explicitKey ? explicitKey : null;
+    const ok = await handleSelectLiveResultTab(activeConv.rootResultId, safeKey);
     if (ok && activeConvIdRef.current === cid) {
       showToast("1차 기본 후보로 돌아갔습니다. 기존 결과 이력은 그대로 유지됩니다.");
     }
@@ -1834,7 +1839,7 @@ export default function App() {
                   busy={liveBusy}
                   errorMessage={liveCriteriaError}
                   onSaveEdit={handleLiveSaveCriteria}
-                  onCancel={handleLiveCancelCriteria}
+                  onCancel={() => handleLiveCancelCriteria()}
                   onConfirm={handleLiveConfirmAndSearch}
                 />
               </div>
@@ -1877,7 +1882,7 @@ export default function App() {
               onLiveNextPage={handleLiveNextPage}
               onLivePageSizeChange={handleLivePageSizeChange}
               onSelectLiveResultTab={handleSelectLiveResultTab}
-              onResetLiveToBasePool={handleResetLiveToBasePool}
+              onResetLiveToBasePool={() => handleResetLiveToBasePool()}
               onLoadMoreHistory={handleLoadMoreHistory}
               onRunPendingSearch={(pending) =>
                 executeLiveSearchOnly(
