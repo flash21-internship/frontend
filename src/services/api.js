@@ -97,7 +97,10 @@ export async function authenticatedFetch(url, options = {}) {
   const { idempotencyKey: explicitKey, ...fetchOptions } = options;
   const method = (fetchOptions.method || "GET").toUpperCase();
   const headers = new Headers(fetchOptions.headers || {});
-  let usedIdempotencyKey = explicitKey || null;
+  let usedIdempotencyKey =
+    typeof explicitKey === "string" && explicitKey.trim()
+      ? explicitKey.trim()
+      : null;
 
   if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
     if (memoryCsrfToken) {
