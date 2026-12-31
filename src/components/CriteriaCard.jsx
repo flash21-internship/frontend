@@ -18,6 +18,7 @@ import {
 function LiveCriteriaCard({
   criteria,
   hasExistingPool,
+  scopeOptions = null,
   busy = false,
   errorMessage = "",
   onSaveEdit,
@@ -25,6 +26,9 @@ function LiveCriteriaCard({
   onCancel,
 }) {
   const [edited, setEdited] = useState(() => cloneCriteriaDraft(criteria));
+  const [selectedScopeKey, setSelectedScopeKey] = useState(
+    () => (scopeOptions && scopeOptions[0]?.key) || "initial"
+  );
   const [targetGroup, setTargetGroup] = useState("required");
   const [newField, setNewField] = useState("research_field");
   const [newValue, setNewValue] = useState("");
@@ -184,6 +188,13 @@ function LiveCriteriaCard({
     onSaveEdit(check.sanitized);
   }
 
+  const selectedScopeOption = useMemo(() => {
+    if (!scopeOptions || scopeOptions.length === 0) {
+      return { key: "initial", label: "첫 검색 (기본 후보군 생성)", cardHint: "전체 조건", scope: { type: "initial" } };
+    }
+    return scopeOptions.find((opt) => opt.key === selectedScopeKey) || scopeOptions[0];
+  }, [scopeOptions, selectedScopeKey]);
+
   function handleConfirmClick() {
     setLocalError("");
     const check = validateCriteriaDraft(edited);
@@ -191,12 +202,14 @@ function LiveCriteriaCard({
       setLocalError(check.error);
       return;
     }
-    if (hasExistingPool && !pendingRebuildConfirm) {
+    const isReplacingPool =
+      hasExistingPool && selectedScopeOption.scope?.type === "initial";
+    if (isReplacingPool && !pendingRebuildConfirm) {
       setPendingRebuildConfirm(true);
       return;
     }
     setPendingRebuildConfirm(false);
-    onConfirm(check.sanitized);
+    onConfirm(check.sanitized, { scope: selectedScopeOption.scope });
   }
 
   function renderRuleRow(rule, scope) {
@@ -356,9 +369,14 @@ function LiveCriteriaCard({
         <div>
           <h2 className="criteria-panel-title">
             2단계 · 추출된 채용 조건 초안 확인 (버전 {criteria.revision})
+            {scopeOptions && scopeOptions.length > 1 && (
+              <span className="criteria-scope-chip">{selectedScopeOption.cardHint}</span>
+            )}
           </h2>
           <p className="criteria-panel-sub">
-            필수 조건을 확인·수정한 뒤 확정하면 백엔드 검색 API로 1차 기본 후보를 조회합니다.
+            {selectedScopeOption.scope?.type === "initial"
+              ? "필수 조건을 확인·수정한 뒤 확정하면 백엔드 검색 API로 1차 기본 후보를 조회합니다."
+              : "선택한 범위 안에서 추가 조건으로 후보를 좁힙니다. 기본 후보군 밖 지원서는 포함되지 않습니다."}
           </p>
         </div>
 
@@ -551,6 +569,34 @@ function LiveCriteriaCard({
         </button>
       </form>
 
+      {scopeOptions && scopeOptions.length > 1 && (
+        <fieldset className="criteria-scope-selector" disabled={busy}>
+          <legend className="criteria-scope-legend">검색 적용 범위 선택</legend>
+          <div className="criteria-scope-options">
+            {scopeOptions.map((opt) => (
+              <label
+                key={opt.key}
+                className={`criteria-scope-option ${
+                  selectedScopeOption.key === opt.key ? "selected" : ""
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="confirm-scope"
+                  value={opt.key}
+                  checked={selectedScopeOption.key === opt.key}
+                  onChange={() => {
+                    setSelectedScopeKey(opt.key);
+                    setPendingRebuildConfirm(false);
+                  }}
+                />
+                <span>{opt.label}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
+
       {pendingRebuildConfirm && (
         <div className="criteria-guard-box" role="alert">
           <div>
@@ -615,7 +661,11 @@ function LiveCriteriaCard({
               disabled={busy || requiredRules.length === 0}
               onClick={handleConfirmClick}
             >
-              {busy ? "확정 및 검색 중..." : "이 조건으로 1차 기본 후보 확정 및 검색"}
+              {busy
+                ? "확정 및 검색 중..."
+                : selectedScopeOption.scope?.type === "initial"
+                  ? "이 조건으로 1차 기본 후보 확정 및 검색"
+                  : "선택 범위로 추가 조건 확정 및 검색"}
             </button>
           )}
         </div>

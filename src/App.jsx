@@ -13,7 +13,6 @@ import {
 } from "./data/mockData.js";
 import {
   cancelCriteria,
-  confirmCriteria,
   createConversation,
   createIdempotencyKey,
   editCriteria,
@@ -21,23 +20,34 @@ import {
   fetchSystemStatus,
   getApiErrorMessage,
   getCriteria,
-  getSearchResult,
   listConversations,
   listMessages,
   logoutUser,
-  runFirstSearch,
   runMockCriteriaSearch,
   sendMessage,
   setUnauthorizedHandler,
   simulateChatReply,
   simulateDocumentUpload,
 } from "./services/api.js";
+import { getM2Client } from "./services/m2Client.js";
 import {
   LIVE_M1_QUICK_PROMPTS,
   buildEditPayload,
   formatGroupLabel,
   normalizeLiveResult,
 } from "./utils/criteriaModel.js";
+import {
+  applyCancelCriteriaDraft,
+  applyHistoryResponse,
+  applyLiveSearchResult,
+  applySelectionState,
+  buildConfirmScopeOptions,
+  createInitialScope,
+  getCriteriaForResult,
+  getRetryGuidance,
+  isReadOnlyHistoryEntry,
+  performTabSelection,
+} from "./utils/liveHistory.js";
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = [".pdf", ".docx", ".doc", ".hwp", ".txt", ".md"];
@@ -86,9 +96,17 @@ function createEmptyConversation(title = "2026 상반기 전임교원 채용", e
     basePool: extras.basePool ?? null,
     results: extras.results ?? [],
     activeResultId: extras.activeResultId ?? null,
+    rootResultId: extras.rootResultId ?? null,
+    selectionRevision: extras.selectionRevision ?? 0,
+    pendingSearch: extras.pendingSearch ?? null,
+    historyNextCursor: extras.historyNextCursor ?? null,
+    criteriaVersion: extras.criteriaVersion ?? null,
+    candidateVersion: extras.candidateVersion ?? null,
     liveDraft: extras.liveDraft ?? null,
     liveConfirmed: extras.liveConfirmed ?? null,
     liveResult: extras.liveResult ?? null,
+    liveResults: extras.liveResults ?? [],
+    nextSearchScope: extras.nextSearchScope ?? createInitialScope(),
     liveCursorStack: extras.liveCursorStack ?? [null],
     livePageIndex: extras.livePageIndex ?? 0,
     messagesNextCursor: extras.messagesNextCursor ?? null,
@@ -102,6 +120,8 @@ function mapApiConversation(item) {
     isLive: true,
     updatedAt: formatIsoTime(item.created_at),
     inputLocked: Boolean(item.input_locked),
+    criteriaVersion: item.criteria_version ?? null,
+    candidateVersion: item.candidate_version ?? null,
     activeResultId: item.active_result_id ?? null,
   });
 }
@@ -110,7 +130,8 @@ function mapApiMessage(m) {
   return {
     id: m.message_id,
     role: m.role,
-    source: m.role === "assistant" ? "ai" : undefined,
+    source: m.role === "assistant" ? m.source ?? "ai" : undefined,
+    intent: m.intent ?? null,
     text: m.content,
     time: formatIsoTime(m.created_at),
   };
@@ -146,6 +167,7 @@ export default function App() {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toastMsg, setToastMsg] = useState(null);
   const [liveBusy, setLiveBusy] = useState(false);
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
   const [livePageSize, setLivePageSize] = useState(20);
   const [liveCriteriaError, setLiveCriteriaError] = useState("");
   const [pendingRetry, setPendingRetry] = useState(null);
@@ -164,9 +186,14 @@ export default function App() {
   const livePageSizeRef = useRef(livePageSize);
   livePageSizeRef.current = livePageSize;
   const newChatInFlightRef = useRef(false);
+  const historyLoadInFlightRef = useRef(false);
+  const activeConvIdRef = useRef(null);
+  const hydrateSeqRef = useRef(new Map());
+  const resultFetchSeqRef = useRef(new Map());
 
   const isLiveMode = Boolean(currentUser && !currentUser.isDemo);
   const currentConvId = activeConvId || conversations[0]?.id;
+  activeConvIdRef.current = currentConvId;
   const activeConv =
     conversations.find((c) => c.id === currentConvId) || conversations[0];
 
@@ -200,18 +227,29 @@ export default function App() {
 
   const hydrateLiveConversation = useCallback(
     async (cid, activeResultIdHint = null, pageSize = 20) => {
+      const nextSeq = (hydrateSeqRef.current.get(cid) || 0) + 1;
+      hydrateSeqRef.current.set(cid, nextSeq);
+      const m2 = getM2Client();
       try {
-        const [msgPage, critRes] = await Promise.all([
+        const [msgPage, critRes, historyRes] = await Promise.all([
           listMessages(cid, { limit: 50 }),
           getCriteria(cid),
+          m2.listSearchResults(cid, { limit: 20 }).catch((err) => {
+            // M1-only backend does not expose GET /results yet; preserve M1 flow without mock fallback
+            if (err?.status === 404) return null;
+            throw err;
+          }),
         ]);
+        if (hydrateSeqRef.current.get(cid) !== nextSeq) return;
         const mappedMessages = (msgPage?.items || []).map(mapApiMessage);
+        const targetResultId = historyRes?.active_result_id ?? activeResultIdHint;
         let hydratedResult = null;
-        if (activeResultIdHint) {
+        if (targetResultId) {
           try {
-            const rawRes = await getSearchResult(cid, activeResultIdHint, {
+            const rawRes = await m2.getSearchResult(cid, targetResultId, {
               limit: pageSize,
             });
+            if (hydrateSeqRef.current.get(cid) !== nextSeq) return;
             hydratedResult = normalizeLiveResult(
               rawRes,
               critRes?.confirmed || critRes?.draft || null
@@ -220,24 +258,34 @@ export default function App() {
             hydratedResult = null;
           }
         }
+        if (hydrateSeqRef.current.get(cid) !== nextSeq) return;
         setConversations((prev) =>
-          prev.map((c) =>
-            c.id === cid
-              ? {
-                  ...c,
-                  messages: mappedMessages,
-                  messagesNextCursor: msgPage?.next_cursor || null,
-                  liveDraft: critRes?.draft || null,
-                  liveConfirmed: critRes?.confirmed || null,
-                  liveResult: hydratedResult,
-                  liveCursorStack: [null],
-                  livePageIndex: 0,
-                }
-              : c
-          )
+          prev.map((c) => {
+            if (c.id !== cid) return c;
+            let nextConv = {
+              ...c,
+              messages: mappedMessages,
+              messagesNextCursor: msgPage?.next_cursor || null,
+              liveDraft: critRes?.draft || null,
+              liveConfirmed: critRes?.confirmed || null,
+              criteriaVersion:
+                critRes?.confirmed?.criteria_version ?? c.criteriaVersion ?? null,
+            };
+            if (historyRes) {
+              nextConv = applyHistoryResponse(nextConv, historyRes);
+            }
+            if (hydratedResult) {
+              nextConv = applyLiveSearchResult(nextConv, hydratedResult, {
+                preserveScope: Boolean(historyRes),
+                cursorStack: [null],
+                pageIndex: 0,
+              });
+            }
+            return nextConv;
+          })
         );
       } catch (err) {
-        if (err?.status !== 401) {
+        if (err?.status !== 401 && activeConvIdRef.current === cid) {
           showToast(getApiErrorMessage(err));
         }
       }
@@ -429,7 +477,72 @@ export default function App() {
     });
   }
 
+  function setRetryForError(convId, label, err, idempotencyKey, run) {
+    if (!err?.retryable || activeConvIdRef.current !== convId) return;
+    const guidance = getRetryGuidance(err);
+    setPendingRetry({
+      convId,
+      label,
+      badge: guidance.badge,
+      title: guidance.title,
+      detail: guidance.detail,
+      message: getApiErrorMessage(err),
+      requestId: err?.requestId || null,
+      idempotencyKey,
+      run,
+    });
+  }
+
+  async function refreshHistoryAndCriteria(cid, { syncDisplayedActive = false } = {}) {
+    const m2 = getM2Client();
+    const [freshCrit, freshHist] = await Promise.all([
+      getCriteria(cid).catch(() => null),
+      m2.listSearchResults(cid, { limit: 20 }).catch(() => null),
+    ]);
+    let syncedActiveResult = null;
+    if (syncDisplayedActive && freshHist?.active_result_id) {
+      try {
+        const rawActive = await m2.getSearchResult(cid, freshHist.active_result_id, {
+          limit: livePageSizeRef.current,
+        });
+        syncedActiveResult = normalizeLiveResult(
+          rawActive,
+          freshCrit?.confirmed || freshCrit?.draft || null
+        );
+      } catch {
+        syncedActiveResult = null;
+      }
+    }
+    setConversations((prev) =>
+      prev.map((c) => {
+        if (c.id !== cid) return c;
+        let next = c;
+        if (freshCrit) {
+          next = {
+            ...next,
+            liveDraft: freshCrit.draft || null,
+            liveConfirmed: freshCrit.confirmed || null,
+            criteriaVersion:
+              freshCrit.confirmed?.criteria_version ?? next.criteriaVersion ?? null,
+          };
+        }
+        if (freshHist) {
+          next = applyHistoryResponse(next, freshHist);
+        }
+        if (syncedActiveResult) {
+          next = applyLiveSearchResult(next, syncedActiveResult, {
+            preserveScope: true,
+            cursorStack: [null],
+            pageIndex: 0,
+          });
+        }
+        return next;
+      })
+    );
+  }
+
   async function handleSelectConversation(cid) {
+    activeConvIdRef.current = cid;
     setActiveConvId(cid);
     setViewMode("table");
     setSelectedProfId(null);
@@ -526,8 +639,13 @@ export default function App() {
         const msg = getApiErrorMessage(err);
         showToast(msg);
         if (err?.retryable) {
+          const guidance = getRetryGuidance(err);
           setPendingRetry({
+            convId: activeConvIdRef.current,
             label: "새 심사 대화 생성",
+            badge: guidance.badge,
+            title: guidance.title,
+            detail: guidance.detail,
             message: msg,
             idempotencyKey: idemKey,
             run: () => handleNewChat(idemKey),
@@ -583,7 +701,8 @@ export default function App() {
         added.push({
           id: res.assistant_message_id,
           role: "assistant",
-          source: "ai",
+          source: res.source ?? "ai",
+          intent: res.intent ?? null,
           text: res.assistant_content || (res.draft
             ? "요청하신 내용에서 채용 조건 초안을 추출했습니다. 2단계 조건 카드에서 확인·수정한 뒤 확정해 주세요."
             : "메시지가 저장되었습니다."),
@@ -602,29 +721,27 @@ export default function App() {
             : c
         )
       );
-      setInputText("");
-      if (res.draft) {
-        showToast("채용 조건 초안이 준비되었습니다. 2단계에서 확인해 주세요.");
-      } else {
-        showToast("메시지를 저장했습니다.");
+      if (activeConvIdRef.current === cid) {
+        setInputText("");
+        if (res.draft) {
+          showToast("채용 조건 초안이 준비되었습니다. 2단계에서 확인해 주세요.");
+        } else {
+          showToast("메시지를 저장했습니다.");
+        }
       }
     } catch (err) {
-      if (err?.status !== 401) {
+      if (err?.status !== 401 && (!cid || activeConvIdRef.current === cid)) {
         const msg = getApiErrorMessage(err);
         showToast(msg);
         if (err?.retryable) {
           const capturedCid = cid;
-          setPendingRetry({
-            label: "질문 전송",
-            message: msg,
-            idempotencyKey: idemKey,
-            run: () =>
-              executeLiveSendPrompt(text, asOfVal, {
-                messageKey: idemKey,
-                convKey: createKey,
-                resolvedCid: capturedCid,
-              }),
-          });
+          setRetryForError(capturedCid || activeConvIdRef.current, "질문 전송", err, idemKey, () =>
+            executeLiveSendPrompt(text, asOfVal, {
+              messageKey: idemKey,
+              convKey: createKey,
+              resolvedCid: capturedCid,
+            })
+          );
         }
       }
     } finally {
@@ -634,6 +751,7 @@ export default function App() {
 
   async function handleLiveSaveCriteria(editedDraft, explicitKey = null) {
     if (!activeConv?.isLive || !activeConv.liveDraft) return;
+    const cid = activeConv.id;
     const payload = buildEditPayload(activeConv.liveDraft, editedDraft);
     if (!payload) return;
     const idemKey = explicitKey || createIdempotencyKey();
@@ -641,182 +759,20 @@ export default function App() {
     setLiveCriteriaError("");
     setPendingRetry(null);
     try {
-      const updated = await editCriteria(activeConv.id, {
+      const updated = await editCriteria(cid, {
         payload,
         idempotencyKey: idemKey,
       });
-      updateActiveConv((c) => ({ ...c, liveDraft: updated }));
-      showToast(`조건 초안이 버전 ${updated.revision}(으)로 저장되었습니다.`);
-    } catch (err) {
-      if (err?.status === 401) return;
-      const msg = getApiErrorMessage(err);
-      setLiveCriteriaError(msg);
-      if (err?.code === "STALE_VERSION") {
-        const fresh = await getCriteria(activeConv.id).catch(() => null);
-        if (fresh) {
-          updateActiveConv((c) => ({
-            ...c,
-            liveDraft: fresh.draft || null,
-            liveConfirmed: fresh.confirmed || null,
-          }));
-        }
-      } else if (err?.retryable) {
-        setPendingRetry({
-          label: "조건 수정 저장",
-          message: msg,
-          idempotencyKey: idemKey,
-          run: () => handleLiveSaveCriteria(editedDraft, idemKey),
-        });
-      }
-    } finally {
-      setLiveBusy(false);
-    }
-  }
-
-  async function handleLiveCancelCriteria(explicitKey = null) {
-    if (!activeConv?.isLive || !activeConv.liveDraft) return;
-    const { draft_id: draftId, revision } = activeConv.liveDraft;
-    const idemKey = explicitKey || createIdempotencyKey();
-    setLiveBusy(true);
-    setLiveCriteriaError("");
-    setPendingRetry(null);
-    try {
-      await cancelCriteria(activeConv.id, {
-        draftId,
-        revision,
-        idempotencyKey: idemKey,
-      });
-      updateActiveConv((c) => ({ ...c, liveDraft: null }));
-      showToast("조건 초안을 취소했습니다. 기존 후보 목록은 유지됩니다.");
-    } catch (err) {
-      if (err?.status === 401) return;
-      const msg = getApiErrorMessage(err);
-      setLiveCriteriaError(msg);
-      if (err?.code === "STALE_VERSION") {
-        const fresh = await getCriteria(activeConv.id).catch(() => null);
-        if (fresh) {
-          updateActiveConv((c) => ({
-            ...c,
-            liveDraft: fresh.draft || null,
-            liveConfirmed: fresh.confirmed || null,
-          }));
-        }
-      } else if (err?.retryable) {
-        setPendingRetry({
-          label: "초안 취소",
-          message: msg,
-          idempotencyKey: idemKey,
-          run: () => handleLiveCancelCriteria(idemKey),
-        });
-      }
-    } finally {
-      setLiveBusy(false);
-    }
-  }
-
-  async function executeLiveSearchOnly(cid, criteriaVersion, criteriaObj, explicitKey = null) {
-    const searchKey = explicitKey || createIdempotencyKey();
-    setLiveBusy(true);
-    setLiveCriteriaError("");
-    setPendingRetry(null);
-    try {
-      const rawResult = await runFirstSearch(cid, {
-        criteriaVersion,
-        limit: livePageSize,
-        idempotencyKey: searchKey,
-      });
-      const normalized = normalizeLiveResult(rawResult, criteriaObj);
       setConversations((prev) =>
-        prev.map((c) =>
-          c.id === cid
-            ? {
-                ...c,
-                activeResultId: normalized.resultId,
-                liveResult: normalized,
-                liveCursorStack: [null],
-                livePageIndex: 0,
-                messages: [
-                  ...c.messages,
-                  {
-                    id: `res-${Date.now()}`,
-                    role: "assistant",
-                    source: "db",
-                    text: `확정 조건 v${normalized.criteriaVersion}으로 검색을 완료했습니다. 전체 ${normalized.totalCount}건이 확인되었습니다.`,
-                    time: nowTime(),
-                  },
-                ],
-              }
-            : c
-        )
+        prev.map((c) => (c.id === cid ? { ...c, liveDraft: updated } : c))
       );
-      setSelectedProfId(null);
-      showToast(`검색 완료: 총 ${normalized.totalCount}건이 확인되었습니다.`);
+      if (activeConvIdRef.current === cid) {
+        showToast(`조건 초안이 버전 ${updated.revision}(으)로 저장되었습니다.`);
+      }
     } catch (err) {
       if (err?.status === 401) return;
       const msg = getApiErrorMessage(err);
-      setLiveCriteriaError(msg);
-      showToast(msg);
-      if (err?.retryable) {
-        setPendingRetry({
-          label: "첫 검색 실행",
-          message: msg,
-          idempotencyKey: searchKey,
-          run: () =>
-            executeLiveSearchOnly(cid, criteriaVersion, criteriaObj, searchKey),
-        });
-      }
-    } finally {
-      setLiveBusy(false);
-    }
-  }
-
-  async function handleLiveConfirmAndSearch(
-    editedDraft,
-    { cid: explicitCid = null, baseDraft = null, editKey = null, confirmKey = null } = {}
-  ) {
-    const cid = explicitCid || (activeConv?.isLive ? activeConv.id : null);
-    let latestDraft = baseDraft || activeConv?.liveDraft || null;
-    if (!cid || !latestDraft) return;
-
-    const usedEditKey = editKey || createIdempotencyKey();
-    const usedConfirmKey = confirmKey || createIdempotencyKey();
-    setLiveBusy(true);
-    setLiveCriteriaError("");
-    setPendingRetry(null);
-    try {
-      const editPayload = buildEditPayload(latestDraft, editedDraft);
-      if (editPayload) {
-        latestDraft = await editCriteria(cid, {
-          payload: editPayload,
-          idempotencyKey: usedEditKey,
-        });
-        setConversations((prev) =>
-          prev.map((c) => (c.id === cid ? { ...c, liveDraft: latestDraft } : c))
-        );
-      }
-      const confirmed = await confirmCriteria(cid, {
-        draftId: latestDraft.draft_id,
-        revision: latestDraft.revision,
-        idempotencyKey: usedConfirmKey,
-      });
-      const confirmedObj = {
-        ...latestDraft,
-        criteria_version: confirmed.criteria_version,
-      };
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === cid ? { ...c, liveDraft: null, liveConfirmed: confirmedObj } : c
-        )
-      );
-      setLiveBusy(false);
-      if (confirmed.search_required) {
-        await executeLiveSearchOnly(cid, confirmed.criteria_version, confirmedObj);
-      }
-    } catch (err) {
-      setLiveBusy(false);
-      if (err?.status === 401) return;
-      const msg = getApiErrorMessage(err);
-      setLiveCriteriaError(msg);
+      if (activeConvIdRef.current === cid) setLiveCriteriaError(msg);
       if (err?.code === "STALE_VERSION") {
         const fresh = await getCriteria(cid).catch(() => null);
         if (fresh) {
@@ -832,48 +788,401 @@ export default function App() {
             )
           );
         }
-      } else if (err?.retryable) {
-        const capturedDraft = latestDraft;
-        setPendingRetry({
-          label: "조건 확정",
-          message: msg,
-          idempotencyKey: usedConfirmKey,
-          run: () =>
-            handleLiveConfirmAndSearch(editedDraft, {
-              cid,
-              baseDraft: capturedDraft,
-              editKey: usedEditKey,
-              confirmKey: usedConfirmKey,
-            }),
+      } else {
+        setRetryForError(cid, "조건 수정 저장", err, idemKey, () =>
+          handleLiveSaveCriteria(editedDraft, idemKey)
+        );
+      }
+    } finally {
+      setLiveBusy(false);
+    }
+  }
+
+  async function handleLiveCancelCriteria(explicitKey = null) {
+    if (!activeConv?.isLive || !activeConv.liveDraft) return;
+    const cid = activeConv.id;
+    const { draft_id: draftId, revision } = activeConv.liveDraft;
+    const idemKey = explicitKey || createIdempotencyKey();
+    setLiveBusy(true);
+    setLiveCriteriaError("");
+    setPendingRetry(null);
+    try {
+      await cancelCriteria(cid, {
+        draftId,
+        revision,
+        idempotencyKey: idemKey,
+      });
+      setConversations((prev) =>
+        prev.map((c) => (c.id === cid ? applyCancelCriteriaDraft(c) : c))
+      );
+      if (activeConvIdRef.current === cid) {
+        showToast("조건 초안을 취소했습니다. 기존 후보군과 결과 이력은 유지됩니다.");
+      }
+    } catch (err) {
+      if (err?.status === 401) return;
+      const msg = getApiErrorMessage(err);
+      if (activeConvIdRef.current === cid) setLiveCriteriaError(msg);
+      if (err?.code === "STALE_VERSION") {
+        const fresh = await getCriteria(cid).catch(() => null);
+        if (fresh) {
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === cid
+                ? {
+                    ...c,
+                    liveDraft: fresh.draft || null,
+                    liveConfirmed: fresh.confirmed || null,
+                  }
+                : c
+            )
+          );
+        }
+      } else {
+        setRetryForError(cid, "초안 취소", err, idemKey, () =>
+          handleLiveCancelCriteria(idemKey)
+        );
+      }
+    } finally {
+      setLiveBusy(false);
+    }
+  }
+
+  async function executeLiveSearchOnly(
+    cid,
+    criteriaVersion,
+    criteriaObj,
+    { scope = createInitialScope(), limit = null, explicitKey = null } = {}
+  ) {
+    const m2 = getM2Client();
+    const searchKey = explicitKey || createIdempotencyKey();
+    const reqLimit = limit ?? livePageSize;
+    setLiveBusy(true);
+    setLiveCriteriaError("");
+    setPendingRetry(null);
+    try {
+      const rawResult = await m2.runSearch(cid, {
+        criteriaVersion,
+        scope,
+        limit: reqLimit,
+        idempotencyKey: searchKey,
+      });
+      const normalized = normalizeLiveResult(rawResult, criteriaObj);
+      const refreshedHistory = await m2
+        .listSearchResults(cid, { limit: 20 })
+        .catch(() => null);
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== cid) return c;
+          let updated = applyLiveSearchResult(c, normalized, {
+            isNewSearch: true,
+            cursorStack: [null],
+            pageIndex: 0,
+          });
+          if (refreshedHistory) {
+            updated = applyHistoryResponse(updated, refreshedHistory);
+            updated = applyLiveSearchResult(updated, normalized, {
+              preserveScope: true,
+              cursorStack: [null],
+              pageIndex: 0,
+            });
+          }
+          return {
+            ...updated,
+            messages: [
+              ...c.messages,
+              {
+                id: `res-${normalized.resultId}-${Date.now()}`,
+                role: "assistant",
+                source: normalized.source,
+                intent: normalized.intent || "search",
+                text: `${normalized.label} (확정 조건 v${normalized.criteriaVersion}) 검색을 완료했습니다. 전체 ${normalized.totalCount}건이 확인되었습니다.`,
+                time: nowTime(),
+              },
+            ],
+          };
+        })
+      );
+      if (activeConvIdRef.current === cid) {
+        setSelectedProfId(null);
+        showToast(`검색 완료: 총 ${normalized.totalCount}건이 확인되었습니다.`);
+      }
+    } catch (err) {
+      if (err?.status === 401) return;
+      const msg = getApiErrorMessage(err);
+      if (err?.code === "STALE_VERSION" || err?.status === 404) {
+        await refreshHistoryAndCriteria(cid);
+      }
+      if (activeConvIdRef.current === cid) {
+        const reqSuffix = err?.requestId ? ` (요청 ID: ${err.requestId})` : "";
+        setLiveCriteriaError(`${msg}${reqSuffix}`);
+        showToast(msg);
+        setRetryForError(cid, "검색 실행", err, searchKey, () =>
+          executeLiveSearchOnly(cid, criteriaVersion, criteriaObj, {
+            scope,
+            limit: reqLimit,
+            explicitKey: searchKey,
+          })
+        );
+      }
+    } finally {
+      setLiveBusy(false);
+    }
+  }
+
+  async function handleLiveConfirmAndSearch(
+    editedDraft,
+    { cid: explicitCid = null, baseDraft = null, scope = null, editKey = null, confirmKey = null } = {}
+  ) {
+    const cid = explicitCid || (activeConv?.isLive ? activeConv.id : null);
+    let latestDraft = baseDraft || activeConv?.liveDraft || null;
+    if (!cid || !latestDraft) return;
+
+    const m2 = getM2Client();
+    const usedEditKey = editKey || createIdempotencyKey();
+    const usedConfirmKey = confirmKey || createIdempotencyKey();
+    const targetScope = scope || createInitialScope();
+    const shouldSendScope =
+      m2.mode === "mock" || targetScope.type !== "initial";
+    setLiveBusy(true);
+    setLiveCriteriaError("");
+    setPendingRetry(null);
+    try {
+      const editPayload = buildEditPayload(latestDraft, editedDraft);
+      if (editPayload) {
+        latestDraft = await editCriteria(cid, {
+          payload: editPayload,
+          idempotencyKey: usedEditKey,
         });
+        setConversations((prev) =>
+          prev.map((c) => (c.id === cid ? { ...c, liveDraft: latestDraft } : c))
+        );
+      }
+      const confirmed = await m2.confirmCriteria(cid, {
+        draftId: latestDraft.draft_id,
+        revision: latestDraft.revision,
+        scope: shouldSendScope ? targetScope : null,
+        idempotencyKey: usedConfirmKey,
+        criteriaSnapshot: latestDraft,
+      });
+      const confirmedScope = confirmed.scope || targetScope;
+      const confirmedObj = {
+        ...latestDraft,
+        criteria_version: confirmed.criteria_version,
+        scope: confirmedScope,
+      };
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === cid
+            ? {
+                ...c,
+                liveDraft: null,
+                liveConfirmed: confirmedObj,
+                criteriaVersion: confirmed.criteria_version,
+                candidateVersion: confirmed.candidate_version ?? c.candidateVersion,
+                pendingSearch: confirmed.search_required
+                  ? {
+                      criteria_version: confirmed.criteria_version,
+                      scope: confirmedScope,
+                      limit: livePageSize,
+                    }
+                  : null,
+              }
+            : c
+        )
+      );
+      setLiveBusy(false);
+      if (confirmed.search_required) {
+        await executeLiveSearchOnly(cid, confirmed.criteria_version, confirmedObj, {
+          scope: confirmedScope,
+        });
+      }
+    } catch (err) {
+      setLiveBusy(false);
+      if (err?.status === 401) return;
+      const msg = getApiErrorMessage(err);
+      if (activeConvIdRef.current === cid) setLiveCriteriaError(msg);
+      if (err?.code === "STALE_VERSION") {
+        await refreshHistoryAndCriteria(cid);
+      } else {
+        const capturedDraft = latestDraft;
+        setRetryForError(cid, "조건 확정", err, usedConfirmKey, () =>
+          handleLiveConfirmAndSearch(editedDraft, {
+            cid,
+            baseDraft: capturedDraft,
+            scope: targetScope,
+            editKey: usedEditKey,
+            confirmKey: usedConfirmKey,
+          })
+        );
       }
     }
   }
 
-  async function handleLivePageFetch(nextCursor, nextPageIndex, nextStack, pageSizeOverride = null) {
-    if (!activeConv?.isLive || !activeConv.liveResult) return;
+  async function handleLivePageFetch(
+    nextCursor,
+    nextPageIndex,
+    nextStack,
+    pageSizeOverride = null,
+    targetResultIdOverride = null,
+    { isTabSwitch = false, isReadOnlyView = false } = {}
+  ) {
+    const cid = activeConv?.isLive ? activeConv.id : null;
+    const targetResultId = targetResultIdOverride || activeConv?.liveResult?.resultId;
+    if (!cid || !targetResultId) return;
+    const m2 = getM2Client();
     const limit = pageSizeOverride ?? livePageSize;
+    const reqSeq = (resultFetchSeqRef.current.get(cid) || 0) + 1;
+    resultFetchSeqRef.current.set(cid, reqSeq);
+    const linkedCriteria = getCriteriaForResult(activeConv, targetResultId);
+    const effectiveReadOnly =
+      isReadOnlyView ||
+      isReadOnlyHistoryEntry(
+        { candidateVersion: activeConv?.liveResult?.candidateVersion },
+        activeConv?.candidateVersion
+      );
     setLiveBusy(true);
     try {
-      const raw = await getSearchResult(activeConv.id, activeConv.liveResult.resultId, {
+      const raw = await m2.getSearchResult(cid, targetResultId, {
         limit,
         cursor: nextCursor,
       });
-      const normalized = normalizeLiveResult(
-        raw,
-        activeConv.liveConfirmed || activeConv.liveResult.criteria
+      if (resultFetchSeqRef.current.get(cid) !== reqSeq) return;
+      const normalized = normalizeLiveResult(raw, linkedCriteria);
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === cid
+            ? applyLiveSearchResult(c, normalized, {
+                isPageFetch: !isTabSwitch,
+                isReadOnlyView: effectiveReadOnly,
+                preserveScope: isTabSwitch,
+                cursorStack: nextStack,
+                pageIndex: nextPageIndex,
+              })
+            : c
+        )
       );
-      updateActiveConv((c) => ({
-        ...c,
-        liveResult: normalized,
-        liveCursorStack: nextStack,
-        livePageIndex: nextPageIndex,
-      }));
-      setSelectedProfId(null);
+      if (activeConvIdRef.current === cid) {
+        setSelectedProfId(null);
+      }
     } catch (err) {
-      if (err?.status !== 401) showToast(getApiErrorMessage(err));
+      if (err?.status === 404) {
+        await refreshHistoryAndCriteria(cid);
+      }
+      if (err?.status !== 401 && activeConvIdRef.current === cid) {
+        showToast(getApiErrorMessage(err));
+      }
     } finally {
       setLiveBusy(false);
+    }
+  }
+
+  async function handleLoadMoreHistory() {
+    if (
+      !activeConv?.isLive ||
+      !activeConv.historyNextCursor ||
+      loadingMoreHistory ||
+      historyLoadInFlightRef.current
+    ) {
+      return;
+    }
+    const cid = activeConv.id;
+    const cursor = activeConv.historyNextCursor;
+    const m2 = getM2Client();
+    historyLoadInFlightRef.current = true;
+    setLoadingMoreHistory(true);
+    try {
+      const moreHistory = await m2.listSearchResults(cid, {
+        limit: 20,
+        cursor,
+      });
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === cid
+            ? applyHistoryResponse(c, moreHistory, { append: true })
+            : c
+        )
+      );
+    } catch (err) {
+      if (err?.status !== 401 && activeConvIdRef.current === cid) {
+        showToast(getApiErrorMessage(err));
+      }
+    } finally {
+      historyLoadInFlightRef.current = false;
+      setLoadingMoreHistory(false);
+    }
+  }
+
+  async function handleSelectLiveResultTab(resultId, explicitKey = null) {
+    if (!activeConv?.isLive || !resultId || liveBusy) return false;
+    const cid = activeConv.id;
+    const m2 = getM2Client();
+    const reqSeq = (resultFetchSeqRef.current.get(cid) || 0) + 1;
+    resultFetchSeqRef.current.set(cid, reqSeq);
+    const idemKey = explicitKey || createIdempotencyKey();
+    const linkedCriteria = getCriteriaForResult(activeConv, resultId);
+
+    setLiveBusy(true);
+    setPendingRetry(null);
+    try {
+      const { isReadOnlyView, rawResult, selectionState } = await performTabSelection({
+        m2Client: m2,
+        cid,
+        conv: activeConv,
+        resultId,
+        limit: livePageSize,
+        idempotencyKey: idemKey,
+      });
+      if (resultFetchSeqRef.current.get(cid) !== reqSeq) return false;
+
+      const normalized = normalizeLiveResult(rawResult, linkedCriteria);
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== cid) return c;
+          if (isReadOnlyView) {
+            return applyLiveSearchResult(c, normalized, {
+              isReadOnlyView: true,
+              cursorStack: [null],
+              pageIndex: 0,
+            });
+          }
+          let next = applyLiveSearchResult(c, normalized, {
+            preserveScope: true,
+            cursorStack: [null],
+            pageIndex: 0,
+          });
+          if (selectionState) {
+            next = applySelectionState(next, selectionState);
+          }
+          return next;
+        })
+      );
+      if (activeConvIdRef.current === cid) {
+        setSelectedProfId(null);
+      }
+      return true;
+    } catch (err) {
+      if (err?.status === 401) return false;
+      if (err?.code === "STALE_VERSION" || err?.status === 404) {
+        await refreshHistoryAndCriteria(cid, { syncDisplayedActive: true });
+      }
+      if (activeConvIdRef.current === cid) {
+        showToast(getApiErrorMessage(err));
+        setRetryForError(cid, "결과 탭 선택", err, idemKey, () =>
+          handleSelectLiveResultTab(resultId, idemKey)
+        );
+      }
+      return false;
+    } finally {
+      setLiveBusy(false);
+    }
+  }
+
+  async function handleResetLiveToBasePool(explicitKey = null) {
+    if (!activeConv?.isLive || !activeConv.rootResultId || liveBusy) return;
+    const cid = activeConv.id;
+    const ok = await handleSelectLiveResultTab(activeConv.rootResultId, explicitKey);
+    if (ok && activeConvIdRef.current === cid) {
+      showToast("1차 기본 후보로 돌아갔습니다. 기존 결과 이력은 그대로 유지됩니다.");
     }
   }
 
@@ -1382,11 +1691,24 @@ export default function App() {
               </div>
             )}
 
-            {pendingRetry && (
+            {pendingRetry && (!pendingRetry.convId || pendingRetry.convId === activeConv.id) && (
               <div className="retry-banner" role="alert">
                 <div>
-                  <strong>{pendingRetry.label} 중 일시적인 오류가 발생했습니다</strong>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "4px", flexWrap: "wrap" }}>
+                    {pendingRetry.badge && (
+                      <span className="retry-status-badge">{pendingRetry.badge}</span>
+                    )}
+                    <strong style={{ marginBottom: 0 }}>
+                      {pendingRetry.label}: {pendingRetry.title || "일시적인 오류가 발생했습니다"}
+                    </strong>
+                  </div>
                   <span>{pendingRetry.message}</span>
+                  {pendingRetry.detail && (
+                    <div className="retry-detail-note">
+                      {pendingRetry.detail}
+                      {pendingRetry.requestId ? ` (요청 ID: ${pendingRetry.requestId})` : ""}
+                    </div>
+                  )}
                 </div>
                 <div style={{ display: "flex", gap: "8px" }}>
                   <button
@@ -1452,8 +1774,11 @@ export default function App() {
             {isLiveMode && activeConv.liveConfirmed && (
               <div className="active-cond-strip">
                 <strong style={{ color: "#003675", fontWeight: 700 }}>
-                  확정 조건 v{activeConv.liveConfirmed.criteria_version} (기준일{" "}
-                  {activeConv.liveConfirmed.as_of}):
+                  확정 조건 v{activeConv.liveConfirmed.criteria_version}
+                  {activeConv.candidateVersion != null
+                    ? ` · 기본 후보군 v${activeConv.candidateVersion}`
+                    : " · 후보군 생성 전"}{" "}
+                  (기준일 {activeConv.liveConfirmed.as_of}):
                 </strong>
                 <span className="active-cond-tag">
                   {formatGroupLabel(activeConv.liveConfirmed.required)}
@@ -1504,7 +1829,8 @@ export default function App() {
                 <CriteriaCard
                   key={`${activeConv.liveDraft.draft_id}-${activeConv.liveDraft.revision}`}
                   criteria={activeConv.liveDraft}
-                  hasExistingPool={Boolean(activeConv.liveResult)}
+                  hasExistingPool={Boolean(activeConv.candidateVersion != null || activeConv.liveResult)}
+                  scopeOptions={buildConfirmScopeOptions(activeConv)}
                   busy={liveBusy}
                   errorMessage={liveCriteriaError}
                   onSaveEdit={handleLiveSaveCriteria}
@@ -1533,22 +1859,42 @@ export default function App() {
               key={activeConv.id}
               isLiveMode={isLiveMode}
               liveResult={activeConv.liveResult}
+              liveResults={activeConv.liveResults}
+              liveCandidateVersion={activeConv.candidateVersion}
+              liveRootResultId={activeConv.rootResultId}
+              liveActiveResultId={activeConv.activeResultId}
+              liveNextSearchScope={activeConv.nextSearchScope}
+              livePendingSearch={activeConv.pendingSearch}
               liveConfirmed={activeConv.liveConfirmed}
               livePageNumber={activeConv.livePageIndex + 1}
               livePageSize={livePageSize}
               liveHasPrevPage={activeConv.livePageIndex > 0}
               liveHasNextPage={Boolean(activeConv.liveResult?.nextCursor)}
               livePagingLoading={liveBusy}
+              liveHasMoreHistory={Boolean(activeConv.historyNextCursor)}
+              liveLoadingMoreHistory={loadingMoreHistory}
               onLivePrevPage={handleLivePrevPage}
               onLiveNextPage={handleLiveNextPage}
               onLivePageSizeChange={handleLivePageSizeChange}
+              onSelectLiveResultTab={handleSelectLiveResultTab}
+              onResetLiveToBasePool={handleResetLiveToBasePool}
+              onLoadMoreHistory={handleLoadMoreHistory}
+              onRunPendingSearch={(pending) =>
+                executeLiveSearchOnly(
+                  activeConv.id,
+                  pending.criteria_version,
+                  activeConv.liveConfirmed,
+                  { scope: pending.scope, limit: pending.limit }
+                )
+              }
               onRunConfirmedSearch={
                 isLiveMode && activeConv.liveConfirmed
                   ? () =>
                       executeLiveSearchOnly(
                         activeConv.id,
                         activeConv.liveConfirmed.criteria_version,
-                        activeConv.liveConfirmed
+                        activeConv.liveConfirmed,
+                        { scope: activeConv.liveConfirmed.scope || createInitialScope() }
                       )
                   : null
               }
