@@ -5,10 +5,18 @@ import {
   collectRuleMap,
   formatEvidenceTypeLabel,
   formatRuleLabel,
+  resolveSourceBadge,
 } from "../utils/criteriaModel.js";
+import { isReadOnlyHistoryEntry } from "../utils/liveHistory.js";
 
 function LiveCandidateWorkspace({
   liveResult,
+  liveResults = [],
+  liveCandidateVersion = null,
+  liveRootResultId = null,
+  liveActiveResultId = null,
+  liveNextSearchScope = null,
+  livePendingSearch = null,
   liveConfirmed,
   selectedId,
   onSelectId,
@@ -22,11 +30,14 @@ function LiveCandidateWorkspace({
   onPrevPage,
   onNextPage,
   onChangePageSize,
+  onSelectResultTab,
+  onResetToBasePool,
+  onRunPendingSearch,
   onRunConfirmedSearch,
 }) {
   const ruleMap = useMemo(
-    () => collectRuleMap(liveConfirmed || liveResult?.criteria),
-    [liveConfirmed, liveResult]
+    () => collectRuleMap(liveResult?.criteria || liveConfirmed),
+    [liveResult, liveConfirmed]
   );
 
   if (!liveResult) {
@@ -71,6 +82,28 @@ function LiveCandidateWorkspace({
     ? rows.findIndex((r) => r.application_id === selectedId)
     : -1;
   const inspectedRow = currentIdx >= 0 ? rows[currentIdx] : null;
+  const sourceBadge = resolveSourceBadge(liveResult.source, liveResult.intent);
+  const effectiveCandidateVersion =
+    liveCandidateVersion ?? liveResult.candidateVersion ?? null;
+  const isViewingPastVersion =
+    effectiveCandidateVersion != null &&
+    liveResult.candidateVersion != null &&
+    Number(liveResult.candidateVersion) !== Number(effectiveCandidateVersion);
+  const scopeType = liveNextSearchScope?.type || "initial";
+  const scopeTargetEntry =
+    scopeType === "result" && liveNextSearchScope?.result_id
+      ? liveResults.find((r) => r.resultId === liveNextSearchScope.result_id) || null
+      : null;
+  const nextScopeText =
+    scopeType === "result" && liveNextSearchScope?.result_id
+      ? `${scopeTargetEntry?.label || "선택 결과"} 결과 내 좁히기`
+      : effectiveCandidateVersion != null
+        ? `1차 기본 후보군 v${effectiveCandidateVersion}`
+        : "첫 검색 대기";
+  const canReturnToBase =
+    effectiveCandidateVersion != null &&
+    liveRootResultId != null &&
+    (liveActiveResultId !== liveRootResultId || liveResult.resultId !== liveRootResultId);
 
   function stepRow(delta) {
     if (rows.length <= 1 || currentIdx < 0) return;
@@ -88,18 +121,22 @@ function LiveCandidateWorkspace({
         <div>
           <div className="roster-title-row">
             <h2 className="roster-title">
-              {liveResult.label} · 확정 조건 v{liveResult.criteriaVersion} (후보군 v
-              {liveResult.candidateVersion})
+              {liveResult.label} · 확정 조건 v{liveResult.criteriaVersion}
+              {liveResult.candidateVersion != null
+                ? ` (후보군 v${liveResult.candidateVersion})`
+                : ""}
             </h2>
             <span className="roster-count">조건 충족 {liveResult.totalCount}건</span>
-            {liveResult.source === "database" ? (
-              <span className="live-mode-note db">DB 공식 데이터</span>
-            ) : liveResult.source === "mock" ? (
-              <span className="live-mode-note">모의 검색 응답 (M1 계약 검증용)</span>
-            ) : null}
+            <span className={`live-mode-note ${sourceBadge.cls}`}>
+              {sourceBadge.label}
+            </span>
+            {isViewingPastVersion && (
+              <span className="live-mode-note unknown">이전 버전 (열람 전용)</span>
+            )}
           </div>
           <div className="roster-summary">
-            현재 페이지 {rows.length}건 표시 · 관심 표시 {shortlistIds.length}건
+            현재 열린 결과: {liveResult.label} ({rows.length}건 표시) · 다음 검색 기준:{" "}
+            <strong>{nextScopeText}</strong> · 관심 표시 {shortlistIds.length}건
           </div>
         </div>
 
@@ -115,6 +152,89 @@ function LiveCandidateWorkspace({
             <option value={20}>20건씩 보기</option>
             <option value={50}>50건씩 보기</option>
           </select>
+        </div>
+      </div>
+
+      {livePendingSearch && onRunPendingSearch && (
+        <div className="pending-search-banner" role="status">
+          <div>
+            <strong>미실행 확정 조건 v{livePendingSearch.criteria_version}이 있습니다</strong>
+            <span>
+              기존 결과를 유지한 상태입니다. 아래 버튼으로 확정된 검색을 실행할 수 있습니다.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={loadingPage}
+            onClick={() => onRunPendingSearch(livePendingSearch)}
+          >
+            {loadingPage ? "검색 실행 중..." : "확정 조건 검색 실행"}
+          </button>
+        </div>
+      )}
+
+      <div className="roster-toolbar">
+        <div className="history-tabs" role="tablist" aria-label="검색 결과 이력">
+          {effectiveCandidateVersion != null && (
+            <span className="scope-status-pill" title="현재 확정된 기본 후보군 버전">
+              기본 후보군 v{effectiveCandidateVersion}
+            </span>
+          )}
+          {(liveResults.length > 0
+            ? liveResults
+            : [
+                {
+                  resultId: liveResult.resultId,
+                  label: liveResult.label,
+                  totalCount: liveResult.totalCount,
+                  candidateVersion: liveResult.candidateVersion,
+                  baseResultId: liveResult.baseResultId,
+                },
+              ]
+          ).map((entry) => {
+            const isSelected = entry.resultId === liveResult.resultId;
+            const isPast = isReadOnlyHistoryEntry(entry, effectiveCandidateVersion);
+            const isRoot = liveRootResultId && entry.resultId === liveRootResultId;
+            return (
+              <button
+                key={entry.resultId}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                disabled={loadingPage}
+                className={`history-tab ${isSelected ? "active" : ""} ${isPast ? "past-version" : ""}`}
+                onClick={() => onSelectResultTab?.(entry.resultId)}
+                title={
+                  isPast
+                    ? `이전 기본 후보군 v${entry.candidateVersion} 결과 (열람 전용)`
+                    : isRoot
+                      ? `기본 후보군 v${entry.candidateVersion} 루트 결과`
+                      : undefined
+                }
+              >
+                {entry.label}
+                {isRoot ? " · 기본" : ""}
+                {isPast ? ` (v${entry.candidateVersion} 열람)` : ""} ({entry.totalCount}건)
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="scope-status-bar">
+          <span className="scope-basis-text">
+            다음 검색 기준: <strong>{nextScopeText}</strong>
+          </span>
+          {canReturnToBase && onResetToBasePool && (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={loadingPage}
+              onClick={onResetToBasePool}
+            >
+              ↩ 1차 기본 후보로 돌아가기
+            </button>
+          )}
         </div>
       </div>
 
@@ -303,11 +423,7 @@ function LiveCandidateWorkspace({
               </h2>
               <p className="dossier-sub">
                 연구 분야: {inspectedRow.research_field || "미기재"} · 결과 출처:{" "}
-                {liveResult.source === "database"
-                  ? "DB 공식 데이터"
-                  : liveResult.source === "mock"
-                  ? "모의 검색"
-                  : liveResult.source}
+                {sourceBadge.label}
               </p>
             </div>
 
@@ -373,6 +489,12 @@ export default function CandidateWorkspace(props) {
     return (
       <LiveCandidateWorkspace
         liveResult={props.liveResult}
+        liveResults={props.liveResults}
+        liveCandidateVersion={props.liveCandidateVersion}
+        liveRootResultId={props.liveRootResultId}
+        liveActiveResultId={props.liveActiveResultId}
+        liveNextSearchScope={props.liveNextSearchScope}
+        livePendingSearch={props.livePendingSearch}
         liveConfirmed={props.liveConfirmed}
         selectedId={props.selectedProfId}
         onSelectId={props.onSelectProfId}
@@ -386,6 +508,9 @@ export default function CandidateWorkspace(props) {
         onPrevPage={props.onLivePrevPage}
         onNextPage={props.onLiveNextPage}
         onChangePageSize={props.onLivePageSizeChange}
+        onSelectResultTab={props.onSelectLiveResultTab}
+        onResetToBasePool={props.onResetLiveToBasePool}
+        onRunPendingSearch={props.onRunPendingSearch}
         onRunConfirmedSearch={props.onRunConfirmedSearch}
       />
     );

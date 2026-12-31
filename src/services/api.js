@@ -65,6 +65,12 @@ const ERROR_MESSAGES = {
     "대화 저장소에 연결할 수 없습니다. 잠시 후 같은 요청으로 다시 시도해 주세요.",
   AUTH_UNAVAILABLE: "인증 저장소를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
   INVALID_INPUT: "입력 형식을 다시 확인해 주세요.",
+  HTTP_502:
+    "응답 오류가 발생했습니다(502). 기존 결과는 유지되며 같은 요청으로 다시 시도할 수 있습니다.",
+  HTTP_503:
+    "서비스를 일시적으로 이용할 수 없습니다(503). 기존 결과는 유지되며 잠시 후 같은 요청으로 다시 시도할 수 있습니다.",
+  HTTP_504:
+    "요청 시간이 초과되었습니다(504). 기존 결과는 유지되며 같은 요청으로 다시 시도할 수 있습니다.",
   NETWORK_ERROR: "서버와 통신할 수 없습니다. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.",
 };
 
@@ -388,15 +394,19 @@ export async function editCriteria(conversationId, { payload, idempotencyKey }) 
 
 export async function confirmCriteria(
   conversationId,
-  { draftId, revision, idempotencyKey }
+  { draftId, revision, scope = null, idempotencyKey }
 ) {
+  const body = { draft_id: draftId, revision };
+  if (scope) {
+    body.scope = scope;
+  }
   return requestJson(
     `/api/conversations/${encodeURIComponent(conversationId)}/criteria/confirm`,
     {
       method: "POST",
       idempotencyKey,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ draft_id: draftId, revision }),
+      body: JSON.stringify(body),
     }
   );
 }
@@ -416,9 +426,9 @@ export async function cancelCriteria(
   );
 }
 
-export async function runFirstSearch(
+export async function runSearch(
   conversationId,
-  { criteriaVersion, limit = 20, idempotencyKey }
+  { criteriaVersion, scope = { type: "initial" }, limit = 20, idempotencyKey }
 ) {
   return requestJson(
     `/api/conversations/${encodeURIComponent(conversationId)}/search`,
@@ -428,12 +438,62 @@ export async function runFirstSearch(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         criteria_version: criteriaVersion,
-        scope: { type: "initial" },
+        scope,
         limit,
       }),
     }
   );
 }
+
+export async function runFirstSearch(
+  conversationId,
+  { criteriaVersion, limit = 20, idempotencyKey }
+) {
+  return runSearch(conversationId, {
+    criteriaVersion,
+    scope: { type: "initial" },
+    limit,
+    idempotencyKey,
+  });
+}
+
+export async function listSearchResults(
+  conversationId,
+  { limit = 20, cursor = null } = {}
+) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (cursor) params.set("cursor", String(cursor));
+  return requestJson(
+    `/api/conversations/${encodeURIComponent(conversationId)}/results?${params.toString()}`
+  );
+}
+
+export async function selectSearchResult(
+  conversationId,
+  { selectionRevision, target, idempotencyKey }
+) {
+  return requestJson(
+    `/api/conversations/${encodeURIComponent(conversationId)}/result-selection`,
+    {
+      method: "POST",
+      idempotencyKey,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        selection_revision: selectionRevision,
+        target,
+      }),
+    }
+  );
+}
+
+export const realM2Client = {
+  mode: "real",
+  listSearchResults,
+  confirmCriteria,
+  runSearch,
+  getSearchResult,
+  selectSearchResult,
+};
 
 export async function getSearchResult(
   conversationId,

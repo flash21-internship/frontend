@@ -442,6 +442,46 @@ export function buildEditPayload(originalDraft, editedDraft) {
   return changed ? payload : null;
 }
 
+const SOURCE_BADGE_MAP = {
+  database: { key: "db", label: "DB 공식 데이터", cls: "db", isOfficial: true },
+  db: { key: "db", label: "DB 공식 데이터", cls: "db", isOfficial: true },
+  mock: { key: "mock", label: "모의 데이터", cls: "mock", isOfficial: false },
+  doc: { key: "doc", label: "업로드 공고문", cls: "doc", isOfficial: false },
+  document: { key: "doc", label: "업로드 공고문", cls: "doc", isOfficial: false },
+  uploaded_document: { key: "doc", label: "업로드 공고문", cls: "doc", isOfficial: false },
+  ai: { key: "ai", label: "AI 일반 안내 (참고용)", cls: "ai", isOfficial: false },
+  general: { key: "ai", label: "AI 일반 안내 (참고용)", cls: "ai", isOfficial: false },
+  assistant: { key: "ai", label: "AI 일반 안내 (참고용)", cls: "ai", isOfficial: false },
+};
+
+const UNKNOWN_SOURCE_BADGE = {
+  key: "unknown",
+  label: "출처 미확인 (참고용)",
+  cls: "unknown",
+  isOfficial: false,
+};
+
+/**
+ * Resolve display badge for backend/demo source & intent values.
+ * Never classifies missing, mock, or unrecognized sources as official DB data.
+ */
+export function resolveSourceBadge(source, intent = null) {
+  const normalizedSource =
+    typeof source === "string" ? source.trim().toLowerCase() : "";
+  if (normalizedSource && SOURCE_BADGE_MAP[normalizedSource]) {
+    return SOURCE_BADGE_MAP[normalizedSource];
+  }
+
+  const normalizedIntent =
+    typeof intent === "string" ? intent.trim().toLowerCase() : "";
+  if (!normalizedSource) {
+    if (normalizedIntent === "document") return SOURCE_BADGE_MAP.document;
+    if (normalizedIntent === "general") return SOURCE_BADGE_MAP.general;
+  }
+
+  return UNKNOWN_SOURCE_BADGE;
+}
+
 /**
  * Convert backend Result (`POST /search` or `GET /results/{rid}`) into the unified
  * CandidateWorkspace shape without re-evaluating eligibility or fabricating fields.
@@ -453,21 +493,29 @@ export function normalizeLiveResult(apiResult, criteria = null) {
     evidence: Array.isArray(row.evidence) ? row.evidence : [],
     matched_preferred: Array.isArray(row.matched_preferred) ? row.matched_preferred : [],
   }));
+  const resultId = apiResult.result_id != null ? String(apiResult.result_id) : "";
+  const candidateVersion = apiResult.candidate_version ?? null;
+  const label =
+    apiResult.label || (candidateVersion != null ? `R${candidateVersion}` : "R1");
+  const unverifiable = Array.isArray(apiResult.unverifiable) ? apiResult.unverifiable : [];
 
   return {
     isLive: true,
-    id: apiResult.label || `R${apiResult.candidate_version ?? 1}`,
-    resultId: apiResult.result_id,
-    label: apiResult.label || `R${apiResult.candidate_version ?? 1}`,
-    source: apiResult.source || "mock",
-    criteriaVersion: apiResult.criteria_version,
-    candidateVersion: apiResult.candidate_version,
-    baseResultId: apiResult.base_result_id ?? null,
+    id: label,
+    resultId,
+    label,
+    source: apiResult.source ?? null,
+    intent: apiResult.intent ?? null,
+    criteriaVersion: apiResult.criteria_version ?? null,
+    candidateVersion,
+    baseResultId: apiResult.base_result_id != null ? String(apiResult.base_result_id) : null,
+    scope: apiResult.scope ?? null,
     totalCount: Number(apiResult.total ?? rows.length),
     rows,
-    unverifiable: Array.isArray(apiResult.unverifiable) ? apiResult.unverifiable : [],
+    unverifiable,
+    unverifiableTotal: Number(apiResult.unverifiable_total ?? unverifiable.length),
     nextCursor: apiResult.next_cursor ?? null,
-    criteria,
+    criteria: apiResult.criteria ?? criteria,
   };
 }
 
