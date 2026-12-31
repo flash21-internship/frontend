@@ -9,6 +9,7 @@ import {
   createStructuredRule,
   formatRuleLabel,
   isFirstAuthorCount,
+  isReadOnlyRule,
   removeRuleFromGroup,
   updateRuleInGroup,
   validateCriteriaDraft,
@@ -223,7 +224,7 @@ function LiveCriteriaCard({
             )}
           </div>
           <div className="criteria-rule-inputs">
-            {rule.field === "research_field" ? (
+            {isReadOnlyRule(rule.field) ? null : rule.field === "research_field" ? (
               <input
                 type="text"
                 className="criteria-mini-input"

@@ -30,6 +30,24 @@ export const RULE_FIELD_OPTIONS = [
   { value: "sci_paper_count", label: "SCI 논문 수" },
 ];
 
+// 카드에서 값을 고치지 않고 그대로 보여 주는 조건. 편집 중에도 백엔드가 준 값을 바꾸지 않는다.
+export function isReadOnlyRule(field) {
+  return field === "paper_count" || field === "field_group";
+}
+
+function formatPaperCount({ value, years }) {
+  const { min_count: count, authors = [], indexes = [], accepted = [] } = value || {};
+  return [
+    years ? `최근 ${years}년 내` : "",
+    indexes.join("·"),
+    authors.join("·"),
+    `논문 ${count}편 이상`,
+    accepted.length
+      ? `(${accepted.map((a) => `${a.fields.join("·")} 분야는 ${a.index}도 ${a.counts_as}로 인정`).join(", ")})`
+      : "",
+  ].filter(Boolean).join(" ");
+}
+
 const EVIDENCE_TYPE_LABELS = {
   paper: "논문",
   profile: "프로필",
@@ -59,8 +77,11 @@ export function formatRuleLabel(rule) {
   if (rule.field === "career") {
     const workplace = String(rule.value?.workplace ?? "").trim();
     const minYears = rule.value?.min_years ?? 1;
-    return `${workplace} 경력 ${minYears}년 이상`.trim();
+    const ongoing = rule.value?.ongoing ? " (재직 중 포함)" : "";
+    return `${workplace} 경력 ${minYears}년 이상${ongoing}`.trim();
   }
+  if (rule.field === "paper_count") return formatPaperCount(rule);
+  if (rule.field === "field_group") return `${rule.value?.group}계열`;
   if (rule.field === "sci_paper_count") {
     return `SCI 논문 ${rule.value}편 이상`;
   }
@@ -243,7 +264,7 @@ export function removeRuleFromGroup(group, ruleId) {
 const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 
 function sanitizeRule(rule) {
-  if (!rule) return rule;
+  if (!rule || isReadOnlyRule(rule.field)) return rule;
   if (rule.field === "research_field") {
     return {
       ...rule,
@@ -268,6 +289,7 @@ function sanitizeRule(rule) {
       ...rule,
       operator: "gte",
       value: {
+        ...rule.value,
         workplace: String(rule.value?.workplace ?? "").trim(),
         min_years: Number.parseInt(String(rule.value?.min_years ?? 1), 10),
       },
@@ -343,6 +365,7 @@ export function validateCriteriaDraft(draft) {
     };
   }
   for (const r of [...reqRules, ...prefRules]) {
+    if (isReadOnlyRule(r.field)) continue;
     if (r.field === "research_field") {
       if (!r.value || r.value.length > 100 || r.value.includes("\0")) {
         return {
