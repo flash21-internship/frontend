@@ -1,11 +1,6 @@
 import { useEffect, useRef } from "react";
-import { formatGroupLabel } from "../utils/criteriaModel.js";
-
-const SOURCE_META = {
-  db: { label: "DB 공식 데이터", cls: "db" },
-  doc: { label: "업로드 공고문", cls: "doc" },
-  ai: { label: "AI 일반 안내 (참고용)", cls: "ai" },
-};
+import { formatGroupLabel, resolveSourceBadge } from "../utils/criteriaModel.js";
+import { formatLiveScopeLabel } from "../utils/liveHistory.js";
 
 const OFFLINE_FOLLOWUP_CHIPS = [
   { label: "최근 3년 SCIE 4편 이상", prompt: "최근 3년 SCIE 4편 이상으로 좁혀줘" },
@@ -73,11 +68,7 @@ export default function ChatbotPanel({
   }, [inputText]);
 
   const scopeBadgeText = isLiveMode
-    ? activeConv.liveConfirmed
-      ? `확정 조건 v${activeConv.liveConfirmed.criteria_version}`
-      : activeConv.liveDraft
-        ? "조건 초안 검토 중"
-        : "새 검색 대기"
+    ? formatLiveScopeLabel(activeConv)
     : activeResult
       ? `${activeResult.id} (${activeResult.rows.length}명)`
       : activeConv.basePool
@@ -216,7 +207,7 @@ export default function ChatbotPanel({
               );
             }
 
-            const src = SOURCE_META[msg.source] || SOURCE_META.ai;
+            const src = resolveSourceBadge(msg.source, msg.intent);
             const isDraftPending = Boolean(
               msg.criteriaDraft && !msg.criteriaDraft.confirmed
             );

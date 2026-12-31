@@ -1371,6 +1371,16 @@ button {
   color: var(--warn-text);
 }
 
+.src-badge.mock {
+  background: var(--surface-alt);
+  color: var(--krds-navy);
+}
+
+.src-badge.unknown {
+  background: var(--surface-alt);
+  color: var(--ink-3);
+}
+
 .qa-text {
   margin: 0;
   font-size: 0.88rem;
@@ -1819,6 +1829,23 @@ button {
   color: var(--ink-2);
 }
 
+.retry-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--warn-border);
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.retry-detail-note {
+  margin-top: 4px;
+  font-size: 0.8rem;
+  color: var(--ink-3);
+}
+
 .criteria-alert-wrap {
   padding: 12px 22px 0;
 }
@@ -1995,6 +2022,167 @@ button {
   background: var(--ok-bg);
   border-color: var(--ok-border);
   color: var(--ok-text);
+}
+
+.live-mode-note.doc {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok-text);
+}
+
+.live-mode-note.ai,
+.live-mode-note.unknown {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+}
+
+.scope-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.scope-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 99px;
+  background: var(--krds-primary-soft);
+  border: 1px solid var(--krds-primary-border);
+  color: var(--krds-navy);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.scope-basis-text {
+  font-size: 0.82rem;
+  color: var(--ink-2);
+}
+
+.criteria-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--krds-primary-soft);
+  color: var(--krds-navy);
+  font-size: 0.75rem;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
+.criteria-scope-selector {
+  margin: 0 22px 14px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.criteria-scope-legend {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--krds-navy);
+  padding: 0 4px;
+}
+
+.criteria-scope-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.criteria-scope-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 99px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-size: 0.82rem;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.criteria-scope-option.selected {
+  border-color: var(--krds-primary);
+  background: var(--krds-primary-soft);
+  color: var(--krds-navy);
+  font-weight: 700;
+}
+
+.pending-search-banner {
+  margin: 12px 0;
+  padding: 12px 16px;
+  border-radius: var(--r-md);
+  background: var(--krds-primary-soft);
+  border: 1px solid var(--krds-primary-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pending-search-banner strong {
+  display: block;
+  font-size: 0.88rem;
+  color: var(--krds-navy);
+}
+
+.pending-search-banner span {
+  font-size: 0.82rem;
+  color: var(--ink-2);
+}
+
+.history-tab.past-version {
+  opacity: 0.85;
+  border-style: dashed;
+}
+
+.criteria-partial-warning {
+  margin: 0 22px 14px;
+  padding: 12px 16px;
+  border-radius: var(--r-md);
+  background: var(--warn-bg);
+  border: 1.5px solid var(--warn-border);
+  color: var(--ink);
+}
+
+.criteria-partial-warning-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.criteria-partial-warning-head strong {
+  font-size: 0.9rem;
+  color: var(--warn-text);
+}
+
+.criteria-partial-warning-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--warn-border);
+  color: var(--ink);
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.criteria-partial-warning-notice {
+  margin: 0;
+  font-size: 0.83rem;
+  line-height: 1.5;
+  color: var(--ink-2);
 }
 
 .evidence-type-badge {

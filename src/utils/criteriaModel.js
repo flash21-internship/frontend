@@ -10,9 +10,9 @@
 export const LIVE_M1_QUICK_PROMPTS = [
   "최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 게재한 지원자",
   "최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 2편 이상 게재한 지원자",
-  "로봇 분야에서 최근 3년 내 SCIE 등재 학술지에 1저자로 논문을 게재한 지원자",
-  "데이터베이스 분야에서 최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 게재한 지원자",
-  "컴퓨터공학 박사이면서 최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 게재한 지원자",
+  "이공계열이면서 최근 3년 내 SCIE 등재 학술지에 1저자로 논문을 게재한 지원자",
+  "최근 3년 내 KCI 논문을 3편 이상 쓴 지원자",
+  "대학 경력이 1년 이상이면서 최근 2년 내 SCIE 등재 학술지에 1저자로 논문을 게재한 지원자",
   "컴퓨터공학 박사학위 소지자",
   "산업체 경력이 5년 이상인 지원자",
 ];
@@ -29,6 +29,24 @@ export const RULE_FIELD_OPTIONS = [
   { value: "career", label: "경력" },
   { value: "sci_paper_count", label: "SCI 논문 수" },
 ];
+
+// 카드에서 값을 고치지 않고 그대로 보여 주는 조건. 편집 중에도 백엔드가 준 값을 바꾸지 않는다.
+export function isReadOnlyRule(field) {
+  return field === "paper_count" || field === "field_group";
+}
+
+function formatPaperCount({ value, years }) {
+  const { min_count: count, authors = [], indexes = [], accepted = [] } = value || {};
+  return [
+    years ? `최근 ${years}년 내` : "",
+    indexes.join("·"),
+    authors.join("·"),
+    `논문 ${count}편 이상`,
+    accepted.length
+      ? `(${accepted.map((a) => `${a.fields.join("·")} 분야는 ${a.index}도 ${a.counts_as}로 인정`).join(", ")})`
+      : "",
+  ].filter(Boolean).join(" ");
+}
 
 const EVIDENCE_TYPE_LABELS = {
   paper: "논문",
@@ -59,8 +77,11 @@ export function formatRuleLabel(rule) {
   if (rule.field === "career") {
     const workplace = String(rule.value?.workplace ?? "").trim();
     const minYears = rule.value?.min_years ?? 1;
-    return `${workplace} 경력 ${minYears}년 이상`.trim();
+    const ongoing = rule.value?.ongoing ? " (재직 중 포함)" : "";
+    return `${workplace} 경력 ${minYears}년 이상${ongoing}`.trim();
   }
+  if (rule.field === "paper_count") return formatPaperCount(rule);
+  if (rule.field === "field_group") return `${rule.value?.group}계열`;
   if (rule.field === "sci_paper_count") {
     return `SCI 논문 ${rule.value}편 이상`;
   }
@@ -243,7 +264,7 @@ export function removeRuleFromGroup(group, ruleId) {
 const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 
 function sanitizeRule(rule) {
-  if (!rule) return rule;
+  if (!rule || isReadOnlyRule(rule.field)) return rule;
   if (rule.field === "research_field") {
     return {
       ...rule,
@@ -268,6 +289,7 @@ function sanitizeRule(rule) {
       ...rule,
       operator: "gte",
       value: {
+        ...rule.value,
         workplace: String(rule.value?.workplace ?? "").trim(),
         min_years: Number.parseInt(String(rule.value?.min_years ?? 1), 10),
       },
@@ -343,6 +365,7 @@ export function validateCriteriaDraft(draft) {
     };
   }
   for (const r of [...reqRules, ...prefRules]) {
+    if (isReadOnlyRule(r.field)) continue;
     if (r.field === "research_field") {
       if (!r.value || r.value.length > 100 || r.value.includes("\0")) {
         return {
@@ -442,6 +465,46 @@ export function buildEditPayload(originalDraft, editedDraft) {
   return changed ? payload : null;
 }
 
+const SOURCE_BADGE_MAP = {
+  database: { key: "db", label: "DB 공식 데이터", cls: "db", isOfficial: true },
+  db: { key: "db", label: "DB 공식 데이터", cls: "db", isOfficial: true },
+  mock: { key: "mock", label: "모의 데이터", cls: "mock", isOfficial: false },
+  doc: { key: "doc", label: "업로드 공고문", cls: "doc", isOfficial: false },
+  document: { key: "doc", label: "업로드 공고문", cls: "doc", isOfficial: false },
+  uploaded_document: { key: "doc", label: "업로드 공고문", cls: "doc", isOfficial: false },
+  ai: { key: "ai", label: "AI 일반 안내 (참고용)", cls: "ai", isOfficial: false },
+  general: { key: "ai", label: "AI 일반 안내 (참고용)", cls: "ai", isOfficial: false },
+  assistant: { key: "ai", label: "AI 일반 안내 (참고용)", cls: "ai", isOfficial: false },
+};
+
+const UNKNOWN_SOURCE_BADGE = {
+  key: "unknown",
+  label: "출처 미확인 (참고용)",
+  cls: "unknown",
+  isOfficial: false,
+};
+
+/**
+ * Resolve display badge for backend/demo source & intent values.
+ * Never classifies missing, mock, or unrecognized sources as official DB data.
+ */
+export function resolveSourceBadge(source, intent = null) {
+  const normalizedSource =
+    typeof source === "string" ? source.trim().toLowerCase() : "";
+  if (normalizedSource && SOURCE_BADGE_MAP[normalizedSource]) {
+    return SOURCE_BADGE_MAP[normalizedSource];
+  }
+
+  const normalizedIntent =
+    typeof intent === "string" ? intent.trim().toLowerCase() : "";
+  if (!normalizedSource) {
+    if (normalizedIntent === "document") return SOURCE_BADGE_MAP.document;
+    if (normalizedIntent === "general") return SOURCE_BADGE_MAP.general;
+  }
+
+  return UNKNOWN_SOURCE_BADGE;
+}
+
 /**
  * Convert backend Result (`POST /search` or `GET /results/{rid}`) into the unified
  * CandidateWorkspace shape without re-evaluating eligibility or fabricating fields.
@@ -453,21 +516,29 @@ export function normalizeLiveResult(apiResult, criteria = null) {
     evidence: Array.isArray(row.evidence) ? row.evidence : [],
     matched_preferred: Array.isArray(row.matched_preferred) ? row.matched_preferred : [],
   }));
+  const resultId = apiResult.result_id != null ? String(apiResult.result_id) : "";
+  const candidateVersion = apiResult.candidate_version ?? null;
+  const label =
+    apiResult.label || (candidateVersion != null ? `R${candidateVersion}` : "R1");
+  const unverifiable = Array.isArray(apiResult.unverifiable) ? apiResult.unverifiable : [];
 
   return {
     isLive: true,
-    id: apiResult.label || `R${apiResult.candidate_version ?? 1}`,
-    resultId: apiResult.result_id,
-    label: apiResult.label || `R${apiResult.candidate_version ?? 1}`,
-    source: apiResult.source || "mock",
-    criteriaVersion: apiResult.criteria_version,
-    candidateVersion: apiResult.candidate_version,
-    baseResultId: apiResult.base_result_id ?? null,
+    id: label,
+    resultId,
+    label,
+    source: apiResult.source ?? null,
+    intent: apiResult.intent ?? null,
+    criteriaVersion: apiResult.criteria_version ?? null,
+    candidateVersion,
+    baseResultId: apiResult.base_result_id != null ? String(apiResult.base_result_id) : null,
+    scope: apiResult.scope ?? null,
     totalCount: Number(apiResult.total ?? rows.length),
     rows,
-    unverifiable: Array.isArray(apiResult.unverifiable) ? apiResult.unverifiable : [],
+    unverifiable,
+    unverifiableTotal: Number(apiResult.unverifiable_total ?? unverifiable.length),
     nextCursor: apiResult.next_cursor ?? null,
-    criteria,
+    criteria: apiResult.criteria ?? criteria,
   };
 }
 
