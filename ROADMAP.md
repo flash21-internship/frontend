@@ -30,7 +30,7 @@ flowchart TD
 
 ## 2. A–B API 연동 인터페이스
 
-백엔드 [PR #10](https://github.com/flash21-internship/backend/pull/10)(`refactor/b02-b04-modules`) 및 [통합 마일스톤 협의 안건](https://github.com/flash21-internship/backend/blob/refactor/b02-b04-modules/docs/MILESTONES.md)을 기준으로 아래 엔드포인트를 연동한다.
+백엔드 [PR #10](https://github.com/flash21-internship/backend/pull/10)(`refactor/b02-b04-modules`) 및 [통합 마일스톤 협의 안건](https://github.com/flash21-internship/backend/blob/dev/docs/MILESTONES.md)을 기준으로 아래 엔드포인트를 연동한다.
 
 | 기능 영역 | 엔드포인트 | 요청 규격·보안 헤더 | 주요 오류 응답 UI 처리 |
 |---|---|---|---|
@@ -60,7 +60,7 @@ flowchart TD
 
 ### M2부터 M3까지
 
-- [ ] **A-05 기본 후보군 & 후속 검색 이력** — 확정된 `candidate_version`을 상단에 표시하고 `R1`/`R2` 탭 전환·재조회 및 `1차 기본 후보로 돌아가기`를 실 API 이력에 연결한다. 필수 조건 변경 취소 시 기존 상태를 보존하고, 실패한 검색으로 직전 성공 결과를 덮어쓰지 않는다.
+- [x] **A-05 기본 후보군 & 후속 검색 이력** — 확정된 `candidate_version`을 상단에 표시하고 `R1`/`R2` 탭 전환·재조회 및 `1차 기본 후보로 돌아가기`를 실 API 이력에 연결한다. 필수 조건 변경 취소 시 기존 상태를 보존하고, 실패한 검색으로 직전 성공 결과를 덮어쓰지 않는다.
 - [ ] **A-06 출처 구분 & 오류·재시도 UX** — `DB 공식 데이터`, `업로드 공고문`, `AI 일반 안내 (참고용)` 출처 배지를 백엔드 `intent`/`source` 응답과 일치시키고, `502`/`503`/`504` 응답에 동일 `Idempotency-Key` 재시도 버튼을 제공한다.
 - [ ] **A-07 채용 공고 업로드 & 원문 비교** — 드래그 앤 드롭 업로드(`PDF`, `DOCX`, `DOC`, `HWP`, `TXT`, `MD`, 20MB 이하)를 `POST /api/documents`에 연결하고, 조건 카드에서 원문 페이지·블록 위치 비교 뷰로 이동한다.
 - [ ] **A-08 16K 컨텍스트 잠금 & 새 대화 복원** — 백엔드가 전달하는 컨텍스트 사용량으로 주의·잠금 배너를 표시하고, 잠금 시 요약 API를 호출해 조건·기본 후보군·결과 ID가 복원된 새 대화로 전환한다. 요약 실패 시 기존 대화에서 중복 생성 없이 재시도한다.
@@ -74,11 +74,13 @@ flowchart TD
 | M2 - 후속 검색 | R1에서 조건 좁히기 → R2 탭 확인 → R1 재조회 → `1차 기본 후보로 돌아가기` | 기본 후보군 밖 인물이 노출되지 않으며, 필수 조건 변경 취소·검색 실패 시 직전 성공 결과가 유지된다. |
 | M3 - 통합 시연 | 공고 파일 업로드 → 원문 비교 → 근거 확인 → 16K 잠금 후 새 대화로 이어가기 | 출처 배지가 일관되고, 새 대화에서 기존 조건·후보군·결과 이력이 중복 없이 복원된다. |
 
+- [x] **M2 후속 검색과 기본 복귀 검증** — 2026-12-31 Chrome과 실제 API에서 기본 후보군 3명과 현재 결과 2명에 같은 추가 조건을 적용해 범위 차이를 확인했다. 이력 전환, 기본 복귀, 새로고침, 교체 취소와 503 후 재실행도 확인했다. [검증 환경과 남은 협의 사항](https://github.com/flash21-internship/backend/blob/dev/docs/MILESTONES.md#m2-decisions)
+
 **M2 회귀 확인** — 기본 후보군이 `{1, 2, 3}`, R1이 `{1, 2}`이고 추가 조건에 맞는 전체 인물이 `{2, 3, 4}`일 때 R1에서 좁히면 `{2}`, 기본 후보군에서 다시 검색하면 `{2, 3}`만 표에 표시되어야 하며 `4`는 나타나지 않는다.
 
 ## 5. 연동 전 A 참여 협의 안건
 
-세부 결정 사항은 백엔드 [MILESTONES.md](https://github.com/flash21-internship/backend/blob/refactor/b02-b04-modules/docs/MILESTONES.md)에서 함께 관리한다.
+세부 결정 사항은 백엔드 [MILESTONES.md](https://github.com/flash21-internship/backend/blob/dev/docs/MILESTONES.md)에서 함께 관리한다.
 
 - [ ] **M1-3 식별자와 결과 집합** — `application_id` 외부 표시 형식과 커서 기반 페이지네이션 규격 확정
 - [ ] **M1-4 조건과 정답** — 조건 카드 JSON 스키마(필수·우대·확인 불가) 및 필수 조건 확인 불가 시 확정 보류 UX 합의
