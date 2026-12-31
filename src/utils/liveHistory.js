@@ -276,7 +276,88 @@ export function applyCancelCriteriaDraft(conv) {
   return {
     ...conv,
     liveDraft: null,
+    partialDraftWarning: null,
   };
+}
+
+export const PARTIAL_OMISSION_MARKER = "조건은 넣지 못했습니다";
+
+/**
+ * Detect explicit partial-extraction omission notice from backend `assistant_content`
+ * strictly when a draft was created alongside the explicit omission phrase.
+ */
+export function extractPartialExtractionWarning(draft, assistantContent) {
+  if (!draft || !draft.draft_id || typeof assistantContent !== "string") {
+    return null;
+  }
+  const trimmed = assistantContent.trim();
+  if (!trimmed || !trimmed.includes(PARTIAL_OMISSION_MARKER)) {
+    return null;
+  }
+  return {
+    draftId: String(draft.draft_id),
+    notice: trimmed,
+  };
+}
+
+/**
+ * Restore partial-extraction warning on reload/conversation switch from server messages
+ * without writing any prompt or applicant data to Web Storage.
+ * Only inspects the latest assistant message to avoid falsely attributing an older canceled draft's notice.
+ */
+export function restorePartialExtractionWarning(draft, messages, existingWarning = null) {
+  if (!draft || !draft.draft_id) return null;
+  const draftId = String(draft.draft_id);
+  if (existingWarning && existingWarning.draftId === draftId) {
+    return existingWarning;
+  }
+  if (!Array.isArray(messages) || messages.length === 0) return null;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg && msg.role === "assistant") {
+      return extractPartialExtractionWarning(draft, msg.text ?? msg.content ?? "");
+    }
+  }
+  return null;
+}
+
+/**
+ * Return the active partial-extraction warning ONLY when it belongs to the current draft_id.
+ */
+export function getActivePartialWarning(conv) {
+  const draftId = conv?.liveDraft?.draft_id;
+  const warning = conv?.partialDraftWarning;
+  if (!draftId || !warning || warning.draftId !== String(draftId)) {
+    return null;
+  }
+  return warning;
+}
+
+/**
+ * Evaluate confirm gate order for LiveCriteriaCard:
+ * 1) Required unverifiable block can NEVER be bypassed.
+ * 2) Partial-extraction warning requires explicit one-time confirmation per (draft_id, revision, scope).
+ * 3) Replacing an existing base pool (`initial`) requires rebuild confirmation.
+ */
+export function evaluateLiveConfirmGate({
+  hasRequiredUnverifiable = false,
+  hasPartialWarning = false,
+  hasExistingPool = false,
+  scopeType = "initial",
+  approvedPartialKey = null,
+  currentApprovalKey = "",
+  confirmedRebuild = false,
+}) {
+  if (hasRequiredUnverifiable) {
+    return "blocked_unverifiable";
+  }
+  if (hasPartialWarning && approvedPartialKey !== currentApprovalKey) {
+    return "need_partial_reconfirm";
+  }
+  if (hasExistingPool && scopeType === "initial" && !confirmedRebuild) {
+    return "need_rebuild_confirm";
+  }
+  return "proceed";
 }
 
 /**
